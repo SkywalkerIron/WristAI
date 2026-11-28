@@ -1,0 +1,324 @@
+import Foundation
+
+/// OpenAI compatible client covering `GET /models` and `POST /chat/completions`
+/// in both streaming and non-streaming mode.
+public struct OpenAIClient: AIChatProviding {
+    private let transport: any HTTPTransport
+    private let logger: AppLogger
+
+    public init(transport: (any HTTPTransport)? = nil, logger: AppLogger = AppLogger(category: "API")) {
+        self.transport = transport ?? URLSessionTransport()
+        self.logger = logger
+    }
+
+    private static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        return decoder
+    }
+
+    // MARK: - Models
+
+    public func fetchModels(provider: APIProvider, apiKey: String) async throws -> [AIModel] {
+        let request = try Self.makeURLRequest(
+            provider: provider,
+            apiKey: apiKey,
+            endpoint: .models,
+            body: nil,
+            acceptsEventStream: false
+        )
+        let (data, response) = try await transport.data(for: request)
+        try Self.ensureSuccess(response, data: data)
+
+        let decoded: ModelsResponseDTO
+        do {
+            decoded = try Self.makeDecoder().decode(ModelsResponseDTO.self, from: data)
+        } catch {
+            throw APIError.decodingFailed("models 响应不是预期的 JSON 结构")
+        }
+        return (decoded.data ?? []).map { dto in
+            AIModel(
+                id: ModelIdentifier(providerID: provider.id, modelID: dto.id),
+                displayName: dto.id,
+                contextWindow: dto.contextWindow,
+                capabilities: dto.capabilities ?? []
+            )
+        }
+    }
+
+    // MARK: - Chat
+
+    public func complete(request: ChatRequest) async throws -> ChatCompletionResult {
+        let dto = try Self.buildBody(for: request, stream: false)
+        let urlRequest = try Self.makeURLRequest(
+            provider: request.provider,
+            apiKey: request.apiKey,
+            endpoint: .chatCompletions,
+            body: try JSONEncoder().encode(dto),
+            acceptsEventStream: false
+        )
+        let (data, response) = try await transport.data(for: urlRequest)
+        try Self.ensureSuccess(response, data: data)
+
+        let chunk: ChatChunkDTO
+        do {
+            chunk = try Self.makeDecoder().decode(ChatChunkDTO.self, from: data)
+        } catch {
+            throw APIError.decodingFailed("chat/completions 响应不是预期的 JSON 结构")
+        }
+        if let error = chunk.error {
+            throw Self.mapBodyError(error)
+        }
+        guard let choice = chunk.choices?.first else {
+            throw APIError.decodingFailed("响应中没有 choices")
+        }
+        let payload = choice.message ?? choice.delta
+        return ChatCompletionResult(
+            content: payload?.content ?? "",
+            reasoningContent: payload?.reasoning,
+            finishReason: choice.finishReason,
+            totalTokens: chunk.usage?.totalTokens
+        )
+    }
+
+    public func stream(request: ChatRequest) -> AsyncThrowingStream<StreamingEvent, Error> {
+        let transport = self.transport
+        let logger = self.logger
+
+        return AsyncThrowingStream { continuation in
+            let task = Task(priority: .userInitiated) {
+                let decoder = Self.makeDecoder()
+                do {
+                    let dto = try Self.buildBody(for: request, stream: true)
+                    let body = try JSONEncoder().encode(dto)
+                    let urlRequest = try Self.makeURLRequest(
+                        provider: request.provider,
+                        apiKey: request.apiKey,
+                        endpoint: .chatCompletions,
+                        body: body,
+                        acceptsEventStream: true
+                    )
+                    let bytes = try await transport.bytes(for: urlRequest)
+
+                    var lineDecoder = SSELineDecoder()
+                    var parser = SSEParser()
+                    var pending: [UInt8] = []
+                    var decodedChunks = 0
+                    var sawText = false
+                    var lastFinishReason: String?
+                    var finished = false
+
+                    /// Feeds one parsed event into the stream. Returns `true`
+                    /// once the terminal event has been delivered.
+                    func handle(_ event: ServerSentEvent) throws -> Bool {
+                        if event.data == "[DONE]" {
+                            continuation.yield(.finished(finishReason: lastFinishReason))
+                            return true
+                        }
+                        guard let payload = event.data.data(using: .utf8),
+                              let chunk = try? decoder.decode(ChatChunkDTO.self, from: payload)
+                        else {
+                            // Tolerate a single malformed frame (keep-alive,
+                            // vendor banner) instead of killing the stream.
+                            logger.debug("skipping unparsable SSE frame")
+                            return false
+                        }
+                        if let error = chunk.error {
+                            throw Self.mapBodyError(error)
+                        }
+                        decodedChunks += 1
+                        if let total = chunk.usage?.totalTokens {
+                            continuation.yield(.usage(totalTokens: total))
+                        }
+                        for choice in chunk.choices ?? [] {
+                            let delta = choice.delta ?? choice.message
+                            if let reasoning = delta?.reasoning, !reasoning.isEmpty {
+                                continuation.yield(.reasoningDelta(reasoning))
+                                sawText = true
+                            }
+                            if let content = delta?.content, !content.isEmpty {
+                                continuation.yield(.contentDelta(content))
+                                sawText = true
+                            }
+                            if let reason = choice.finishReason {
+                                lastFinishReason = reason
+                            }
+                        }
+                        return false
+                    }
+
+                    for try await byte in bytes {
+                        try Task.checkCancellation()
+                        if byte == 0x0A {
+                            pending.append(byte)
+                            let lines = lineDecoder.feed(pending)
+                            pending.removeAll(keepingCapacity: true)
+                            for line in lines {
+                                if let event = parser.feed(line: line), try handle(event) {
+                                    finished = true
+                                    break
+                                }
+                            }
+                            if finished { break }
+                        } else {
+                            pending.append(byte)
+                            if pending.count > 1_048_576 {
+                                throw APIError.payloadTooLarge
+                            }
+                        }
+                    }
+
+                    if !finished {
+                        // Flush an event that was not newline terminated.
+                        lineDecoder.feed(pending)
+                        if let trailing = lineDecoder.flush(), let event = parser.feed(line: trailing) {
+                            finished = try handle(event)
+                        }
+                        if !finished, let event = parser.flush() {
+                            finished = try handle(event)
+                        }
+                    }
+
+                    if !finished {
+                        if sawText || decodedChunks > 0 {
+                            continuation.yield(.finished(finishReason: lastFinishReason))
+                        } else {
+                            throw APIError.streamInterrupted
+                        }
+                    }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish(throwing: APIError.cancelled)
+                } catch let error as APIError {
+                    logger.error("stream failed: \(error.errorDescription)")
+                    continuation.finish(throwing: error)
+                } catch {
+                    let mapped = APIError.from(error)
+                    logger.error("stream failed: \(mapped.errorDescription)")
+                    continuation.finish(throwing: mapped)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    // MARK: - Connectivity test
+
+    public func test(provider: APIProvider, apiKey: String) async throws -> ConnectivityTestResult {
+        let started = Date()
+        let request = try Self.makeURLRequest(
+            provider: provider,
+            apiKey: apiKey,
+            endpoint: .models,
+            body: nil,
+            acceptsEventStream: false,
+            timeoutOverride: min(provider.timeoutSeconds, 15)
+        )
+        let (data, response) = try await transport.data(for: request)
+        let latency = Int(Date().timeIntervalSince(started) * 1000)
+
+        if response.statusCode == 404 || response.statusCode == 405 {
+            // The endpoint answers but does not implement /models. That is a
+            // valid OpenAI compatible service which needs manual model IDs.
+            return ConnectivityTestResult(
+                latencyMilliseconds: latency,
+                modelCount: 0,
+                message: "服务可达，但未提供 /models 接口，请手动填写模型 ID"
+            )
+        }
+        try Self.ensureSuccess(response, data: data)
+
+        var count = 0
+        if let decoded = try? Self.makeDecoder().decode(ModelsResponseDTO.self, from: data) {
+            count = decoded.data?.count ?? 0
+        }
+        return ConnectivityTestResult(latencyMilliseconds: latency, modelCount: count)
+    }
+
+    // MARK: - Request building
+
+    private static func makeURLRequest(
+        provider: APIProvider,
+        apiKey: String,
+        endpoint: BaseURLNormalizer.Endpoint,
+        body: Data?,
+        acceptsEventStream: Bool,
+        timeoutOverride: Double? = nil
+    ) throws -> URLRequest {
+        guard !apiKey.isEmpty else { throw APIError.missingAPIKey }
+        let normalizer = BaseURLNormalizer(url: provider.baseURL)
+        var request = URLRequest(url: normalizer.endpoint(for: endpoint))
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.timeoutInterval = timeoutOverride ?? provider.timeoutSeconds
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(acceptsEventStream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        for (name, value) in provider.customHeaders {
+            let lowered = name.lowercased()
+            // The client owns these two headers; user headers cannot override them.
+            if lowered == "authorization" || lowered == "content-type" { continue }
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        if let body {
+            request.httpBody = body
+        }
+        return request
+    }
+
+    private static func buildBody(for request: ChatRequest, stream: Bool) throws -> ChatCompletionRequestDTO {
+        let parameters = request.parameters.merged(over: request.provider.defaultParameters)
+        var extra = parameters.extraBody
+        if let enableThinking = parameters.enableThinking {
+            extra["enable_thinking"] = .bool(enableThinking)
+        }
+        return ChatCompletionRequestDTO(
+            model: request.model.modelID,
+            messages: request.messages.map { RequestMessageDTO(role: $0.role, content: $0.content) },
+            stream: stream,
+            temperature: parameters.temperature,
+            topP: parameters.topP,
+            maxTokens: parameters.maxTokens,
+            presencePenalty: parameters.presencePenalty,
+            frequencyPenalty: parameters.frequencyPenalty,
+            seed: parameters.seed,
+            stop: parameters.stop,
+            reasoningEffort: parameters.reasoningEffort,
+            extra: extra,
+            streamOptions: stream ? StreamOptionsDTO(includeUsage: true) : nil
+        )
+    }
+
+    private static func ensureSuccess(_ response: HTTPURLResponse, data: Data) throws {
+        guard (200..<300).contains(response.statusCode) else {
+            throw APIError.from(status: response.statusCode, body: String(decoding: data, as: UTF8.self))
+        }
+    }
+
+    private static func mapBodyError(_ error: APIErrorDTO) -> APIError {
+        let text = [error.message, error.type, error.code].compactMap { $0 }.joined(separator: " · ")
+        if let code = error.code {
+            switch code.lowercased() {
+            case "invalid_api_key", "invalid_api_key_error":
+                return .unauthorized
+            case "insufficient_quota", "insufficient_user_quota":
+                return .insufficientQuota
+            case "model_not_found":
+                return .modelNotFound(error.message ?? "unknown")
+            default:
+                break
+            }
+        }
+        if let message = error.message {
+            let lowered = message.lowercased()
+            if lowered.contains("invalid api key") || lowered.contains("incorrect api key") {
+                return .unauthorized
+            }
+            if lowered.contains("quota") || lowered.contains("余额") || lowered.contains("insufficient") {
+                return .insufficientQuota
+            }
+            if lowered.contains("rate limit") || lowered.contains("too many requests") {
+                return .rateLimited
+            }
+        }
+        return .decodingFailed(text.isEmpty ? "服务返回了错误" : text)
+    }
+}
