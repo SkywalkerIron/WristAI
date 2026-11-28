@@ -20,6 +20,10 @@ public actor SpeechQueue {
 
     private var queue: [QueuedItem] = []
     private var counter = 0
+    /// Set between `speak()` and the synthesizer's `didStart`, so a second
+    /// `enqueue` cannot start a second utterance while `isSpeaking` still
+    /// reports false.
+    private var isStarting = false
     private let synthesizer: any SpeechSynthesizing
 
     /// Called on every queue state change. `nil` means nothing is playing.
@@ -31,7 +35,12 @@ public actor SpeechQueue {
 
     public var count: Int { queue.count }
     public var isSpeaking: Bool { synthesizer.isSpeaking }
-    public var currentIdentifier: String? { queue.first?.id }
+    /// The item that is playing (or about to play). `nil` while idle, even if
+    /// items are still queued behind a paused synthesizer.
+    public var currentIdentifier: String? {
+        guard isStarting || synthesizer.isSpeaking || synthesizer.isPaused else { return nil }
+        return queue.first?.id
+    }
 
     /// Appends a chunk. Returns the identifier assigned to it.
     @discardableResult
@@ -43,25 +52,63 @@ public actor SpeechQueue {
         return id
     }
 
+    /// Replaces everything with a single utterance, atomically. Doing
+    /// `clear()` + `enqueue()` from outside the actor leaves a window in which
+    /// a delegate callback can start a stale chunk.
+    @discardableResult
+    public func replace(with request: SpeechRequest) -> String {
+        queue.removeAll()
+        isStarting = false
+        synthesizer.stop()
+        counter += 1
+        let id = "\(counter)-\(request.identifier)"
+        queue.append(QueuedItem(id: id, request: request, order: counter))
+        startIfNeeded()
+        return id
+    }
+
     /// Cancels everything, both queued and playing.
     public func clear() {
         queue.removeAll()
+        isStarting = false
         synthesizer.stop()
         onStateChange?(nil)
     }
 
     /// Marks one item finished and advances the queue.
     public func complete(identifier: String) {
+        var removed = false
         if let first = queue.first, first.id == identifier {
             queue.removeFirst()
+            removed = true
         } else if let index = queue.firstIndex(where: { $0.id == identifier }) {
             queue.remove(at: index)
+            removed = true
+        }
+        if queue.isEmpty {
+            isStarting = false
+            // A late `didCancel` for an item that was already replaced must not
+            // re-announce "idle" over the new utterance.
+            if removed { onStateChange?(nil) }
+            return
         }
         startIfNeeded()
     }
 
+    /// The synthesizer accepted the current utterance. Only used to release
+    /// the re-entrancy guard; a late `didStart` for an already replaced item
+    /// must not clear it.
+    public func started(identifier: String) {
+        guard queue.first?.id == identifier else { return }
+        isStarting = false
+    }
+
     private func startIfNeeded() {
-        guard !synthesizer.isSpeaking, !synthesizer.isPaused, let next = queue.first else { return }
+        guard !isStarting,
+              !synthesizer.isSpeaking,
+              !synthesizer.isPaused,
+              let next = queue.first else { return }
+        isStarting = true
         onStateChange?(next.id)
         synthesizer.speak(next.request)
     }
@@ -76,7 +123,9 @@ public final class SpeechQueueDriver: SpeechSynthesizerDelegate, @unchecked Send
         synthesizer.delegate = self
     }
 
-    public func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didStart identifier: String) {}
+    public func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didStart identifier: String) {
+        Task { await queue.started(identifier: identifier) }
+    }
     public func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didFinish identifier: String) {
         Task { await queue.complete(identifier: identifier) }
     }

@@ -5,8 +5,11 @@ import Combine
 /// snapshots that get sent.
 ///
 /// Conflict rules:
-/// * Configuration: full snapshot wins if its version is newer; otherwise the
-///   remote changes are merged field by field using `updatedAt` timestamps.
+/// * Configuration: providers/models/assistants are merged by id, and the row
+///   with the newer `updatedAt` wins. Rows that only exist locally survive —
+///   deleting from one device is not propagated implicitly.
+/// * Preferences are a single value, so only a snapshot at least as new as the
+///   last one applied may replace them.
 /// * Chat: messages are immutable once written; conflicts are resolved by id
 ///   so duplicated transmissions never create duplicates.
 @MainActor
@@ -24,6 +27,26 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
 
     /// Last time a full snapshot was generated, to throttle auto-syncs.
     private var lastSnapshotAt: Date = .distantPast
+    /// Last time the counterpart was asked for a full resync.
+    private var lastResyncRequestAt: Date = .distantPast
+    /// Highest configuration snapshot version whose preferences were adopted.
+    private var appliedConfigurationVersion = 0
+
+    /// Incoming envelopes are applied strictly in arrival order. One `Task`
+    /// per envelope used to race: two chunks of the same history could be
+    /// written out of order, and a duplicate delivery could insert twice.
+    private struct InboxItem {
+        let envelope: SyncEnvelope
+        let completion: (@MainActor (String?) -> Void)?
+    }
+
+    private var inbox: [InboxItem] = []
+    private var isDraining = false
+    /// Envelope ids already applied, so a retried `transferUserInfo` or a
+    /// re-delivered application context is not applied twice.
+    private var appliedEnvelopeIDs: Set<UUID> = []
+    private var appliedEnvelopeOrder: [UUID] = []
+    private static let appliedHistoryLimit = 128
 
     public init(
         link: any WatchLinking,
@@ -39,37 +62,50 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         self.preferences = preferences
         super.init()
         link.delegate = self
+        // When the concrete link supports it, apply through the async hook so
+        // the ack is only sent after the data has been written.
+        if let watchLink = link as? WatchLink {
+            watchLink.envelopeHandler = { [weak self] envelope in
+                guard let self else { return "同步器已释放" }
+                return await self.applyAndReport(envelope)
+            }
+        }
     }
 
     public func activate() { link.activate() }
 
+    private var origin: SyncOrigin {
+        #if os(watchOS)
+        return .watch
+        #else
+        return .phone
+        #endif
+    }
+
     /// Sends the full configuration (no secrets) plus all API keys.
     public func pushConfiguration() {
+        // Increment on the main actor before starting the task, otherwise two
+        // concurrent pushes can read the same version.
+        dataVersion += 1
+        let version = dataVersion
+        pendingSync = true
         Task {
-            let providers = (try? await configurationStore.fetchProviders()) ?? []
+            let providers = ((try? await configurationStore.fetchProviders()) ?? []).map(Self.sanitized)
             let models = (try? await configurationStore.fetchModels()) ?? []
             let assistants = (try? await configurationStore.fetchAssistants()) ?? []
-            dataVersion += 1
             let snapshot = ConfigurationSnapshot(
                 providers: providers,
                 models: models,
                 assistants: assistants,
                 preferences: preferences.preferences,
-                voice: VoiceSettings(),
-                version: dataVersion
+                voice: preferences.preferences.voiceSettings,
+                version: version
             )
-            let origin: SyncOrigin = {
-                #if os(watchOS)
-                return .watch
-                #else
-                return .phone
-                #endif
-            }()
             link.send(SyncEnvelope(
                 kind: .configuration,
                 deviceID: link.deviceID,
                 metadata: SyncMetadata(
-                    dataVersion: dataVersion,
+                    dataVersion: version,
                     origin: origin,
                     isFullSnapshot: true,
                     excludesSecrets: true
@@ -84,7 +120,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                     kind: .apiKeys,
                     deviceID: link.deviceID,
                     metadata: SyncMetadata(
-                        dataVersion: dataVersion,
+                        dataVersion: version,
                         origin: origin,
                         isFullSnapshot: false,
                         excludesSecrets: false
@@ -100,49 +136,50 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     /// Sends the full chat history, chunked into envelopes below the size limit.
     public func pushChatHistory() {
         guard preferences.preferences.syncChatHistory else { return }
+        let version = dataVersion
         Task {
             let sessions = (try? await chatStore.fetchSessions()) ?? []
             let messages = (try? await chatStore.fetchAllMessages()) ?? []
-            dataVersion += 1
-            let origin: SyncOrigin = {
-                #if os(watchOS)
-                return .watch
-                #else
-                return .phone
-                #endif
-            }()
 
-            // Chunk messages so no envelope exceeds the 250KB context limit.
-            let chunkSize = 80
-            var chunkIndex = 0
+            // Chunk by encoded size, not by a fixed count: a handful of long
+            // messages can exceed the WatchConnectivity payload limit.
+            let maxChunkBytes = 100_000
             var index = 0
+            var isFirst = true
             while index < messages.count {
-                let end = min(index + chunkSize, messages.count)
-                let slice = Array(messages[index..<end])
+                var slice: [ChatMessage] = []
+                var sliceBytes = 0
+                while index < messages.count {
+                    let candidate = messages[index]
+                    let candidateBytes = (try? AppJSON.encoder.encode(candidate).count) ?? 0
+                    if !slice.isEmpty && sliceBytes + candidateBytes > maxChunkBytes { break }
+                    slice.append(candidate)
+                    sliceBytes += candidateBytes
+                    index += 1
+                }
                 let envelope = SyncEnvelope(
                     kind: .chatHistory,
                     deviceID: link.deviceID,
                     metadata: SyncMetadata(
-                        dataVersion: dataVersion,
+                        dataVersion: version,
                         origin: origin,
-                        isFullSnapshot: index == 0,
+                        isFullSnapshot: isFirst,
                         excludesSecrets: true
                     ),
                     payload: SyncPayload(
-                        sessions: index == 0 ? sessions : nil,
+                        sessions: isFirst ? sessions : nil,
                         messages: slice
                     )
                 )
                 link.send(envelope)
-                index = end
-                chunkIndex += 1
+                isFirst = false
             }
             if messages.isEmpty {
                 link.send(SyncEnvelope(
                     kind: .chatHistory,
                     deviceID: link.deviceID,
                     metadata: SyncMetadata(
-                        dataVersion: dataVersion,
+                        dataVersion: version,
                         origin: origin,
                         isFullSnapshot: true,
                         excludesSecrets: true
@@ -153,106 +190,288 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         }
     }
 
-    // MARK: - WatchLinkDelegate
-
-    public func watchLink(_ link: any WatchLinking, didChangeState state: WatchLinkState) {}
-
-    public func watchLink(_ link: any WatchLinking, didReceive envelope: SyncEnvelope) {
-        Task { await handle(envelope) }
+    /// Asks the counterpart for a full snapshot. Called when the watch comes
+    /// back to the foreground; throttled because scene activation is chatty.
+    public func requestResync(force: Bool = false) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastResyncRequestAt) > 15 else { return }
+        lastResyncRequestAt = now
+        let envelope = SyncEnvelope(
+            kind: .resyncRequest,
+            deviceID: link.deviceID,
+            metadata: SyncMetadata(
+                dataVersion: dataVersion,
+                origin: origin,
+                isFullSnapshot: false,
+                excludesSecrets: true
+            ),
+            payload: .empty()
+        )
+        Task {
+            do {
+                _ = try await link.sendInteractive(envelope)
+            } catch {
+                // Not reachable right now: park the request in the application
+                // context so it still arrives once the peer activates.
+                link.send(envelope)
+            }
+        }
     }
 
-    private func handle(_ envelope: SyncEnvelope) async {
+    // MARK: - WatchLinkDelegate
+
+    public func watchLink(_ link: any WatchLinking, didChangeState state: WatchLinkState) {
+        // When the counterpart becomes reachable, re-send configuration and
+        // API keys (keys only travel the live channel) and catch up on chat.
+        guard state.isReachable else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastSnapshotAt) > 5 else { return }
+        lastSnapshotAt = now
+        pushConfiguration()
+        pushChatHistory()
+    }
+
+    public func watchLink(_ link: any WatchLinking, didReceive envelope: SyncEnvelope) {
+        enqueue(InboxItem(envelope: envelope, completion: nil))
+    }
+
+    /// Applies an envelope and reports the failure message, if any. Used by the
+    /// `WatchLink` hook that builds the ack.
+    private func applyAndReport(_ envelope: SyncEnvelope) async -> String? {
+        await withCheckedContinuation { continuation in
+            enqueue(InboxItem(envelope: envelope) { message in
+                continuation.resume(returning: message)
+            })
+        }
+    }
+
+    private func enqueue(_ item: InboxItem) {
+        inbox.append(item)
+        guard !isDraining else { return }
+        isDraining = true
+        Task { [weak self] in
+            await self?.drainInbox()
+        }
+    }
+
+    private func drainInbox() async {
+        while !inbox.isEmpty {
+            let item = inbox.removeFirst()
+            let failure = await apply(item.envelope)
+            item.completion?(failure)
+        }
+        isDraining = false
+    }
+
+    private func apply(_ envelope: SyncEnvelope) async -> String? {
+        // Our own broadcasts are echoed back by WatchConnectivity; applying
+        // them would duplicate history and bump versions on both sides.
+        guard envelope.deviceID != link.deviceID else { return nil }
+        guard !appliedEnvelopeIDs.contains(envelope.id) else { return nil }
+        markApplied(envelope.id)
+
         lastSyncAt = Date()
         switch envelope.kind {
         case .configuration:
-            await applyConfiguration(envelope)
+            return await applyConfiguration(envelope)
         case .chatHistory, .incremental:
-            await applyChat(envelope)
+            return await applyChat(envelope)
         case .apiKeys:
-            await applyKeys(envelope)
+            return applyKeys(envelope)
         case .resyncRequest:
             pushConfiguration()
             pushChatHistory()
+            return nil
         case .ack:
             pendingSync = false
+            return nil
         }
     }
 
-    private func applyConfiguration(_ envelope: SyncEnvelope) async {
-        guard let snapshot = envelope.payload.configuration else { return }
+    private func markApplied(_ id: UUID) {
+        appliedEnvelopeIDs.insert(id)
+        appliedEnvelopeOrder.append(id)
+        if appliedEnvelopeOrder.count > Self.appliedHistoryLimit {
+            let overflow = appliedEnvelopeOrder.count - Self.appliedHistoryLimit
+            for stale in appliedEnvelopeOrder.prefix(overflow) {
+                appliedEnvelopeIDs.remove(stale)
+            }
+            appliedEnvelopeOrder.removeFirst(overflow)
+        }
+    }
+
+    private func applyConfiguration(_ envelope: SyncEnvelope) async -> String? {
+        guard let snapshot = envelope.payload.configuration else { return "配置快照为空" }
         let existing = (try? await configurationStore.fetchProviders()) ?? []
         let existingAssistants = (try? await configurationStore.fetchAssistants()) ?? []
+        var failure: String?
 
-        // Newer snapshot replaces configuration entirely.
-        if snapshot.version > dataVersion {
-            try? await configurationStore.replaceAll(
-                providers: snapshot.providers,
-                models: snapshot.models,
-                assistants: snapshot.assistants
-            )
-            dataVersion = snapshot.version
-            return
-        }
-
-        // Same or older version — merge providers by updatedAt, never letting
-        // the remote side resurrect a provider the user just deleted locally.
-        let remoteIDs = Set(snapshot.providers.map(\.id))
-        let localIDs = Set(existing.map(\.id))
+        // Merge field by field. Never replace the whole store from a remote
+        // snapshot: a device that has not seen a locally-created provider yet
+        // must not delete it. Real deletions need explicit tombstones.
         for provider in snapshot.providers {
+            let winner: APIProvider
             if let local = existing.first(where: { $0.id == provider.id }) {
-                try? await configurationStore.saveProvider(provider.updatedAt > local.updatedAt ? provider : local)
+                winner = provider.updatedAt > local.updatedAt ? provider : local
             } else {
-                try? await configurationStore.saveProvider(provider)
+                winner = provider
+            }
+            do {
+                try await configurationStore.saveProvider(winner)
+            } catch {
+                failure = failure ?? error.localizedDescription
             }
         }
-        // Locally-created providers unknown to the remote side are kept.
-        _ = localIDs.subtracting(remoteIDs)
-
-        try? await configurationStore.saveModels(snapshot.models)
+        do {
+            try await configurationStore.saveModels(snapshot.models)
+        } catch {
+            failure = failure ?? error.localizedDescription
+        }
         for assistant in snapshot.assistants {
+            let winner: AssistantProfile
             if let local = existingAssistants.first(where: { $0.id == assistant.id }) {
-                let winner = assistant.updatedAt > local.updatedAt ? assistant : local
-                try? await configurationStore.saveAssistant(winner)
+                winner = assistant.updatedAt > local.updatedAt ? assistant : local
             } else {
-                try? await configurationStore.saveAssistant(assistant)
+                winner = assistant
+            }
+            do {
+                try await configurationStore.saveAssistant(winner)
+            } catch {
+                failure = failure ?? error.localizedDescription
             }
         }
-        preferences.update { prefs in prefs = snapshot.preferences }
+
+        // Preferences are whole-value: adopting an older snapshot would undo a
+        // newer edit, so only a snapshot at least as new as the last applied
+        // one is allowed to replace them.
+        if snapshot.version >= appliedConfigurationVersion {
+            appliedConfigurationVersion = snapshot.version
+            let local = preferences.preferences
+            var merged = snapshot.preferences
+            // Device-local switches never travel: the networking mode only
+            // makes sense on the watch, and appearance is per screen.
+            merged.watchNetworkingMode = local.watchNetworkingMode
+            merged.appearance = local.appearance
+            merged.voiceSettings = snapshot.voice
+            preferences.update { $0 = merged }
+        }
+
+        dataVersion = max(dataVersion, snapshot.version)
+        pendingSync = false
+        return failure
     }
 
-    private func applyChat(_ envelope: SyncEnvelope) async {
-        guard preferences.preferences.syncChatHistory else { return }
-        if let sessions = envelope.payload.sessions {
-            let existing = (try? await chatStore.fetchSessions()) ?? []
-            for session in sessions {
-                if let local = existing.first(where: { $0.id == session.id }) {
-                    let winner = session.revision > local.revision ? session : local
-                    try? await chatStore.updateSession(winner)
-                } else {
-                    try? await chatStore.createSession(session)
+    /// Drops credentials that a user may have pasted into custom headers; the
+    /// configuration snapshot is declared secret-free.
+    private static func sanitized(_ provider: APIProvider) -> APIProvider {
+        var copy = provider
+        copy.customHeaders = copy.customHeaders.filter { name, _ in
+            !SecretRedactor.sensitiveHeaderNames.contains(name.lowercased())
+        }
+        return copy
+    }
+
+    private func applyChat(_ envelope: SyncEnvelope) async -> String? {
+        guard preferences.preferences.syncChatHistory else { return nil }
+        var failure: String?
+
+        // Explicit tombstones first, so a later chunk in the same envelope
+        // cannot resurrect a session the peer just deleted.
+        if let deleted = envelope.payload.deletedSessionIDs, !deleted.isEmpty {
+            for id in deleted {
+                do {
+                    try await chatStore.deleteSession(id: id)
+                } catch {
+                    failure = failure ?? error.localizedDescription
                 }
             }
         }
-        if let messages = envelope.payload.messages {
+
+        var knownSessionIDs = Set(((try? await chatStore.fetchSessions()) ?? []).map(\.id))
+
+        if let sessions = envelope.payload.sessions {
+            for session in sessions {
+                if knownSessionIDs.contains(session.id) {
+                    guard let local = try? await chatStore.fetchSession(id: session.id) else { continue }
+                    let winner = session.revision > local.revision ? session : local
+                    do {
+                        try await chatStore.updateSession(winner)
+                    } catch {
+                        failure = failure ?? error.localizedDescription
+                    }
+                } else {
+                    do {
+                        try await chatStore.createSession(session)
+                        knownSessionIDs.insert(session.id)
+                    } catch {
+                        failure = failure ?? error.localizedDescription
+                    }
+                }
+            }
+        }
+
+        if let messages = envelope.payload.messages, !messages.isEmpty {
             // Upsert by id — streaming updates only travel once completed, so a
-            // remote message with identical id replaces the local copy.
-            let existing = (try? await chatStore.fetchAllMessages()) ?? []
-            let existingIDs = Set(existing.map(\.id))
+            // remote message with identical id replaces the local copy. Track
+            // ids written in *this* batch too: a slice that repeats a message
+            // would otherwise insert it twice.
+            var existingIDs = Set(((try? await chatStore.fetchAllMessages()) ?? []).map(\.id))
             for message in messages where !message.isStreaming {
                 if existingIDs.contains(message.id) {
-                    try? await chatStore.updateMessage(message)
-                } else {
-                    try? await chatStore.appendMessage(message)
+                    do {
+                        try await chatStore.updateMessage(message)
+                    } catch {
+                        failure = failure ?? error.localizedDescription
+                    }
+                    continue
+                }
+                // A chunk can arrive before the chunk that carries its session
+                // (or the session was pruned locally). Insert a stub so the
+                // message is not orphaned and invisible forever.
+                if !knownSessionIDs.contains(message.sessionID),
+                   (try? await chatStore.fetchSession(id: message.sessionID)) == nil {
+                    let stub = ChatSession(
+                        id: message.sessionID,
+                        title: "已同步对话",
+                        modelID: message.modelID,
+                        createdAt: message.createdAt,
+                        updatedAt: message.createdAt,
+                        // Any real session (revision >= 0) must win over the
+                        // stub when its own chunk arrives later.
+                        revision: -1
+                    )
+                    if (try? await chatStore.createSession(stub)) != nil {
+                        knownSessionIDs.insert(message.sessionID)
+                    }
+                }
+                do {
+                    try await chatStore.appendMessage(message)
+                    existingIDs.insert(message.id)
+                } catch {
+                    failure = failure ?? error.localizedDescription
                 }
             }
         }
+        return failure
     }
 
-    private func applyKeys(_ envelope: SyncEnvelope) async {
-        guard let keys = envelope.payload.apiKeys else { return }
+    private func applyKeys(_ envelope: SyncEnvelope) -> String? {
+        guard let keys = envelope.payload.apiKeys else { return nil }
+        var failure: String?
         for payload in keys {
-            try? secrets.set(payload.apiKey, for: payload.reference)
-            // Keys must not linger in any sync cache.
+            // Only the canonical provider-key namespace is writable; never let
+            // a peer choose an arbitrary Keychain account name.
+            guard payload.reference.hasPrefix(SecretStoreKeys.apiKeyPrefix) else {
+                failure = failure ?? "忽略了非法的密钥引用：\(payload.reference)"
+                logger.error("rejected API key payload with foreign reference")
+                continue
+            }
+            do {
+                try secrets.set(payload.apiKey, for: payload.reference)
+            } catch {
+                failure = failure ?? error.localizedDescription
+            }
         }
+        return failure
     }
 }
