@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import SwiftData
 
 /// Watch app root. Owns a lightweight dependency container — the watch keeps
 /// its own SwiftData store and Keychain, and only falls back to the iPhone
@@ -7,12 +8,20 @@ import Combine
 @main
 struct WristAIWatchApp: App {
     @StateObject private var container = WatchContainer.shared
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             WatchHomeView()
                 .environmentObject(container)
                 .environmentObject(container.preferencesStore)
+                .onChange(of: scenePhase) { _, phase in
+                    // Coming back to the foreground is the only reliable moment
+                    // to ask the phone for changes missed while suspended.
+                    if phase == .active {
+                        container.requestResync()
+                    }
+                }
         }
     }
 }
@@ -34,7 +43,19 @@ public final class WatchContainer: ObservableObject {
 
     private init() {
         let secrets = KeychainStore()
-        let container = try! DataStore.makeContainer()
+        let container: ModelContainer
+        do {
+            container = try DataStore.makeContainer()
+        } catch {
+            AppLogger(category: "Watch").error("persistent store failed: \(error); using in-memory")
+            // A watch with no usable store is still better than a crash: fall
+            // back to memory so dictation and sync keep working for this run.
+            do {
+                container = try DataStore.makeContainer(inMemory: true)
+            } catch {
+                fatalError("SwiftData in-memory store unavailable: \(error)")
+            }
+        }
         let chatStore = SwiftDataChatStore(container: container)
         let configurationStore = SwiftDataConfigurationStore(container: container)
         let client = OpenAIClient()
@@ -64,15 +85,22 @@ public final class WatchContainer: ObservableObject {
         self.relayClient = WatchRelayClient(link: watchLink)
         syncCoordinator.activate()
     }
+
+    /// Called when the app returns to the foreground. The coordinator throttles
+    /// the request, so repeated activations do not spam the phone.
+    public func requestResync() {
+        syncCoordinator.requestResync()
+    }
 }
 
 /// Optional iPhone relay client. Only used when the user has chosen the
 /// `relayPreferred` networking mode and the counterpart is reachable.
-public final class WatchRelayClient: AIChatProviding {
-    private let link: any WatchLinking
+public final class WatchRelayClient: AIChatProviding, @unchecked Sendable {
+    private let deviceID: String
 
+    @MainActor
     public init(link: any WatchLinking) {
-        self.link = link
+        self.deviceID = link.deviceID
     }
 
     public func fetchModels(provider: APIProvider, apiKey: String) async throws -> [AIModel] {
@@ -87,7 +115,7 @@ public final class WatchRelayClient: AIChatProviding {
                 let payload = SyncPayload()
                 let envelope = SyncEnvelope(
                     kind: .resyncRequest,
-                    deviceID: link.deviceID,
+                    deviceID: deviceID,
                     metadata: SyncMetadata(
                         dataVersion: 0,
                         origin: .watch,

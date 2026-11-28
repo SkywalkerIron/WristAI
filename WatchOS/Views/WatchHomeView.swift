@@ -8,6 +8,10 @@ public struct WatchHomeView: View {
     @State private var showingModelPicker = false
     @State private var showingHistory = false
     @State private var showingDictation = false
+    @State private var activeSession: ChatSession?
+    /// Filled by the dictation sheet and opened once it has dismissed, so the
+    /// navigation push does not race the sheet animation.
+    @State private var pendingSession: ChatSession?
 
     public init() {}
 
@@ -45,7 +49,7 @@ public struct WatchHomeView: View {
                 // Session shortcuts
                 HStack(spacing: AppSpacing.s) {
                     Button {
-                        viewModel.createSession()
+                        createAndOpenSession()
                     } label: {
                         Label("新建", systemImage: "plus")
                             .font(.caption)
@@ -61,19 +65,60 @@ public struct WatchHomeView: View {
                 }
             }
             .navigationTitle("WristAI")
+            .navigationDestination(item: $activeSession) { session in
+                WatchChatView(session: session)
+            }
             .sheet(isPresented: $showingModelPicker) {
-                WatchModelPickerView()
+                // A sheet has no navigation container of its own; without this
+                // the title and toolbar of the picker never render.
+                NavigationStack { WatchModelPickerView() }
             }
             .sheet(isPresented: $showingHistory) {
-                WatchHistoryView()
+                NavigationStack { WatchHistoryView() }
             }
-            .sheet(isPresented: $showingDictation) {
-                WatchDictationView()
+            .sheet(isPresented: $showingDictation, onDismiss: { openPendingSession() }) {
+                WatchDictationView(onComplete: { pendingSession = $0 })
             }
+            .onOpenURL { handle($0) }
             .onAppear {
                 viewModel.configure(with: container)
                 viewModel.refresh()
             }
+            .onReceive(container.syncCoordinator.$lastSyncAt) { _ in
+                // A configuration sync may have changed the model list.
+                viewModel.refresh()
+            }
+        }
+    }
+
+    @MainActor
+    private func createAndOpenSession() {
+        Task {
+            if let session = await viewModel.createSession() {
+                activeSession = session
+            }
+        }
+    }
+
+    @MainActor
+    private func openPendingSession() {
+        guard let session = pendingSession else { return }
+        pendingSession = nil
+        activeSession = session
+    }
+
+    /// `wristai://new-chat` and `wristai://dictation` are used by the
+    /// complication, which cannot otherwise reach into the app.
+    @MainActor
+    private func handle(_ url: URL) {
+        guard url.scheme == "wristai" else { return }
+        switch url.host {
+        case "new-chat":
+            createAndOpenSession()
+        case "dictation", "voice":
+            showingDictation = true
+        default:
+            break
         }
     }
 }
@@ -92,29 +137,24 @@ public final class WatchHomeViewModel: ObservableObject {
     public func refresh() {
         guard let container else { return }
         Task {
-            do {
-                let models = try await container.configurationStore.fetchModels()
-                let defaultID = container.preferencesStore.preferences.defaultModelID
-                await MainActor.run {
-                    self.currentModel = models.first(where: { $0.id == defaultID }) ?? models.first
-                }
-            } catch {
-                await MainActor.run {
-                    self.currentModel = nil
-                }
-            }
+            let models = (try? await container.configurationStore.fetchModels()) ?? []
+            let defaultID = container.preferencesStore.preferences.defaultModelID
+            currentModel = models.first(where: { $0.id == defaultID }) ?? models.first
         }
     }
 
-    public func createSession() {
-        guard let container else { return }
-        Task {
-            let session = ChatSession()
-            do {
-                try await container.chatStore.createSession(session)
-            } catch {
-                // Ignore errors for now
-            }
+    /// Creates a session and returns it so the caller can navigate into it.
+    /// Creating a row without navigating left the user on the home screen
+    /// with no visible effect.
+    @discardableResult
+    public func createSession() async -> ChatSession? {
+        guard let container else { return nil }
+        let session = ChatSession()
+        do {
+            try await container.chatStore.createSession(session)
+            return session
+        } catch {
+            return nil
         }
     }
 }
@@ -125,12 +165,23 @@ public struct WatchDictationView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
     @State private var isProcessing = false
+    @State private var errorText: String?
 
-    public init() {}
+    /// When opened from a chat, append to that conversation instead of
+    /// silently creating a new one.
+    public let session: ChatSession?
+    /// Called with the conversation the prompt was written to, so the caller
+    /// can show the reply instead of dropping the user back on the home screen.
+    private let onComplete: ((ChatSession) -> Void)?
+
+    public init(session: ChatSession? = nil, onComplete: ((ChatSession) -> Void)? = nil) {
+        self.session = session
+        self.onComplete = onComplete
+    }
 
     public var body: some View {
         VStack(spacing: AppSpacing.m) {
-            Text("请说话…")
+            Text(isProcessing ? "正在生成…" : "请说话…")
                 .font(.headline)
             TextField("", text: $text)
                 .disabled(isProcessing)
@@ -138,26 +189,65 @@ public struct WatchDictationView: View {
                 send()
             }
             .buttonStyle(PrimaryButtonStyle())
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(isProcessing || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("取消") {
                 dismiss()
             }
             .buttonStyle(SecondaryButtonStyle())
+            .disabled(isProcessing)
+            if let errorText {
+                Text(errorText)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
         }
         .padding()
-        .onAppear {
-            // This uses the watch's built-in text input controller, which
-            // presents the system dictation UI when the user taps the field.
-        }
     }
 
+    @MainActor
     private func send() {
-        // Hand off to the chat screen.
-        let session = ChatSession()
+        let prompt = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !isProcessing else { return }
+        isProcessing = true
+        errorText = nil
+        let existingSession = session
+        let completion = onComplete
         Task {
-            try await container.chatStore.createSession(session)
-            await MainActor.run {
+            do {
+                let models = try await container.configurationStore.fetchModels()
+                let defaultID = container.preferencesStore.preferences.defaultModelID
+                guard let model = models.first(where: { $0.id == defaultID }) ?? models.first else {
+                    errorText = "请先在 iPhone 上同步一个模型"
+                    isProcessing = false
+                    return
+                }
+                let assistants = try await container.configurationStore.fetchAssistants()
+                let assistant = assistants.first(where: { $0.isDefault }) ?? AssistantProfile.builtInDefault
+                let target: ChatSession
+                let history: [ChatMessage]
+                if let existingSession {
+                    target = existingSession
+                    history = (try? await container.chatStore.fetchMessages(sessionID: existingSession.id)) ?? []
+                } else {
+                    target = ChatSession(modelID: model.id, assistantID: assistant.id)
+                    try await container.chatStore.createSession(target)
+                    history = []
+                }
+                let request = TurnRequest(
+                    session: target,
+                    history: history,
+                    input: prompt,
+                    model: model,
+                    assistant: assistant,
+                    preferences: container.preferencesStore.preferences
+                )
+                // Drain the stream; ChatService persists the final message.
+                for try await _ in container.chatService.turn(request) {}
+                completion?(target)
                 dismiss()
+            } catch {
+                errorText = error.localizedDescription
+                isProcessing = false
             }
         }
     }
@@ -184,9 +274,8 @@ public struct WatchChatView: View {
                             Text(message.role == .user ? "我" : "AI")
                                 .font(.caption2.weight(.bold))
                                 .foregroundStyle(.secondary)
-                            Text(message.content)
+                            Text(message.displayContent)
                                 .font(.caption)
-                                .textSelection(.enabled)
                         }
                         .id(message.id)
                     }
@@ -213,8 +302,8 @@ public struct WatchChatView: View {
                 }
             }
         }
-        .sheet(isPresented: $showingDictation) {
-            WatchDictationView()
+        .sheet(isPresented: $showingDictation, onDismiss: { viewModel.reload() }) {
+            WatchDictationView(session: session)
         }
         .onAppear {
             viewModel.configure(with: container, session: session)
@@ -236,11 +325,17 @@ public final class WatchChatViewModel: ObservableObject {
         loadHistory()
     }
 
+    /// Re-reads the thread. The dictation sheet writes new messages while it is
+    /// presented, and `onAppear` does not fire again when it dismisses.
+    public func reload() {
+        loadHistory()
+    }
+
     private func loadHistory() {
         guard let container, let session else { return }
         Task {
-            let messages = try await container.chatStore.fetchMessages(sessionID: session.id)
-            await MainActor.run { self.messages = messages }
+            let messages = (try? await container.chatStore.fetchMessages(sessionID: session.id)) ?? []
+            self.messages = messages
         }
     }
 }
@@ -296,14 +391,13 @@ public struct WatchModelPickerView: View {
         }
     }
 
+    @MainActor
     private func load() {
         Task {
-            let models = try await container.configurationStore.fetchModels()
+            let models = (try? await container.configurationStore.fetchModels()) ?? []
             let defaultID = container.preferencesStore.preferences.defaultModelID
-            await MainActor.run {
-                self.models = models
-                self.currentModelID = defaultID
-            }
+            self.models = models
+            self.currentModelID = defaultID
         }
     }
 }
@@ -311,13 +405,19 @@ public struct WatchModelPickerView: View {
 /// History list for the watch.
 public struct WatchHistoryView: View {
     @EnvironmentObject private var container: WatchContainer
-    @Environment(\.dismiss) private var dismiss
     @State private var sessions: [ChatSession] = []
+    @State private var created: ChatSession?
+    @State private var isCreating = false
 
     public init() {}
 
     public var body: some View {
         List {
+            if sessions.isEmpty {
+                Text("还没有对话")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             ForEach(sessions) { session in
                 NavigationLink {
                     WatchChatView(session: session)
@@ -338,19 +438,40 @@ public struct WatchHistoryView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 Button("新建") {
-                    dismiss()
+                    createSession()
                 }
+                .disabled(isCreating)
             }
+        }
+        .navigationDestination(item: $created) { session in
+            WatchChatView(session: session)
         }
         .onAppear {
             load()
         }
     }
 
+    @MainActor
+    private func createSession() {
+        guard !isCreating else { return }
+        isCreating = true
+        Task {
+            let session = ChatSession()
+            do {
+                try await container.chatStore.createSession(session)
+                isCreating = false
+                created = session
+            } catch {
+                isCreating = false
+            }
+        }
+    }
+
+    @MainActor
     private func load() {
         Task {
-            let sessions = try await container.chatStore.fetchSessions()
-            await MainActor.run { self.sessions = sessions }
+            let sessions = (try? await container.chatStore.fetchSessions()) ?? []
+            self.sessions = sessions
         }
     }
 }
