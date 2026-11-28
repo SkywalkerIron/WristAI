@@ -1,0 +1,74 @@
+{
+  "images": [
+    {
+      "filename": "Icon-16.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "16x16"
+    },
+    {
+      "filename": "Icon-32.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "32x32"
+    },
+    {
+      "filename": "Icon-58.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "58x58"
+    },
+    {
+      "filename": "Icon-60.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "60x60"
+    },
+    {
+      "filename": "Icon-80.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "80x80"
+    },
+    {
+      "filename": "Icon-87.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "87x87"
+    },
+    {
+      "filename": "Icon-120.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "120x120"
+    },
+    {
+      "filename": "Icon-152.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "152x152"
+    },
+    {
+      "filename": "Icon-167.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "167x167"
+    },
+    {
+      "filename": "Icon-180.png",
+      "idiom": "iphone",
+      "scale": "1x",
+      "size": "180x180"
+    },
+    {
+      "filename": "Icon-1024.png",
+      "idiom": "ios-marketing",
+      "scale": "1x",
+      "size": "1024x1024"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}
