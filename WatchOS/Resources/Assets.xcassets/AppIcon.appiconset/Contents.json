@@ -1,70 +1,88 @@
 {
   "images": [
     {
-      "filename": "Icon-24.png",
+      "filename": "Icon-48.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "24x24"
     },
     {
-      "filename": "Icon-27.5.png",
+      "filename": "Icon-55.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "27.5x27.5"
     },
     {
-      "filename": "Icon-29.png",
+      "filename": "Icon-58.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "29x29"
     },
     {
-      "filename": "Icon-33.png",
+      "filename": "Icon-87.png",
+      "idiom": "watch",
+      "scale": "3x",
+      "size": "29x29"
+    },
+    {
+      "filename": "Icon-66.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "33x33"
     },
     {
-      "filename": "Icon-40.png",
+      "filename": "Icon-80.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "40x40"
     },
     {
-      "filename": "Icon-44.png",
+      "filename": "Icon-88.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "44x44"
     },
     {
-      "filename": "Icon-48.png",
+      "filename": "Icon-92.png",
       "idiom": "watch",
       "scale": "2x",
-      "size": "48x48"
+      "size": "46x46"
     },
     {
-      "filename": "Icon-50.png",
+      "filename": "Icon-100.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "50x50"
     },
     {
-      "filename": "Icon-86.png",
+      "filename": "Icon-102.png",
+      "idiom": "watch",
+      "scale": "2x",
+      "size": "51x51"
+    },
+    {
+      "filename": "Icon-172.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "86x86"
     },
     {
-      "filename": "Icon-98.png",
+      "filename": "Icon-196.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "98x98"
     },
     {
-      "filename": "Icon-108.png",
+      "filename": "Icon-216.png",
       "idiom": "watch",
       "scale": "2x",
       "size": "108x108"
+    },
+    {
+      "filename": "Icon-234.png",
+      "idiom": "watch",
+      "scale": "2x",
+      "size": "117x117"
     },
     {
       "filename": "Icon-1024.png",

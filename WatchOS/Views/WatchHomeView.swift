@@ -1,7 +1,8 @@
 import SwiftUI
 import Combine
 
-/// Watch home screen: voice button front and center, model + assistant at top.
+/// Watch home screen: native text field first (dictation / scribble / keyboard),
+/// voice is an optional secondary button; model + assistant shortcuts on top.
 public struct WatchHomeView: View {
     @EnvironmentObject private var container: WatchContainer
     @StateObject private var viewModel = WatchHomeViewModel()
@@ -9,6 +10,10 @@ public struct WatchHomeView: View {
     @State private var showingHistory = false
     @State private var showingDictation = false
     @State private var activeSession: ChatSession?
+    /// 从主页输入框发出的第一条消息，进入对话后由 `WatchChatView` 自动发送。
+    @State private var pendingPrompt: String?
+    /// 主页原生输入框的内容。点按后使用 watchOS 自带的听写 / 涂文字 / 键盘。
+    @State private var draft = ""
     /// Filled by the dictation sheet and opened once it has dismissed, so the
     /// navigation push does not race the sheet animation.
     @State private var pendingSession: ChatSession?
@@ -28,18 +33,32 @@ public struct WatchHomeView: View {
                 }
                 .buttonStyle(.plain)
 
-                // Voice input button — main visual element
-                Button {
-                    showingDictation = true
-                } label: {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 40))
-                        .foregroundStyle(.white)
-                        .frame(width: 100, height: 100)
-                        .background(AppColors.accent, in: Circle())
-                        .shadow(radius: 8)
+                // 主入口：watchOS 原生输入框。点按后可用系统听写、涂文字或键盘，
+                // 语音只是其中一种输入方式，不再是唯一入口。
+                TextField("输入问题", text: $draft)
+                    .submitLabel(.send)
+                    .onSubmit { sendDraft() }
+                    .disabled(viewModel.isGenerating)
+
+                HStack(spacing: AppSpacing.s) {
+                    Button {
+                        sendDraft()
+                    } label: {
+                        Label("发送", systemImage: "arrow.up.circle.fill")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isGenerating)
+
+                    // 语音降级为可选项：打开听写面板（面板里也能打字）。
+                    Button {
+                        showingDictation = true
+                    } label: {
+                        Label("语音", systemImage: "mic")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 if viewModel.isGenerating {
                     ProgressView()
@@ -66,7 +85,11 @@ public struct WatchHomeView: View {
             }
             .navigationTitle("WristAI")
             .navigationDestination(item: $activeSession) { session in
-                WatchChatView(session: session)
+                WatchChatView(session: session, initialPrompt: pendingPrompt)
+            }
+            .onChange(of: activeSession) { _, newValue in
+                // 返回主页时清掉待发送的首条消息，避免下次进入同一个会话时重复发送。
+                if newValue == nil { pendingPrompt = nil }
             }
             .sheet(isPresented: $showingModelPicker) {
                 // A sheet has no navigation container of its own; without this
@@ -97,6 +120,22 @@ public struct WatchHomeView: View {
             if let session = await viewModel.createSession() {
                 activeSession = session
             }
+        }
+    }
+
+    /// 主页输入框的发送：建会话 → 带着首条消息进入对话页，由对话页负责发送和流式显示。
+    @MainActor
+    private func sendDraft() {
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !viewModel.isGenerating else { return }
+        viewModel.isGenerating = true
+        Task {
+            if let session = await viewModel.createSession() {
+                pendingPrompt = prompt
+                draft = ""
+                activeSession = session
+            }
+            viewModel.isGenerating = false
         }
     }
 
@@ -159,7 +198,7 @@ public final class WatchHomeViewModel: ObservableObject {
     }
 }
 
-/// Dictation screen using the watch's built-in text input (dictation).
+/// 输入面板：默认聚焦系统输入框，语音只是其中一种方式（听写 / 涂文字 / 键盘都走这里）。
 public struct WatchDictationView: View {
     @EnvironmentObject private var container: WatchContainer
     @Environment(\.dismiss) private var dismiss
@@ -181,7 +220,7 @@ public struct WatchDictationView: View {
 
     public var body: some View {
         VStack(spacing: AppSpacing.m) {
-            Text(isProcessing ? "正在生成…" : "请说话…")
+            Text(isProcessing ? "正在生成…" : "输入或说话…")
                 .font(.headline)
             TextField("", text: $text)
                 .disabled(isProcessing)
@@ -258,11 +297,17 @@ public struct WatchChatView: View {
     @EnvironmentObject private var container: WatchContainer
     @StateObject private var viewModel = WatchChatViewModel()
     @State private var showingDictation = false
+    @State private var draft = ""
+    /// 首条消息只发一次：`.task` 在视图身份变化时会重跑。
+    @State private var didSendInitial = false
 
     let session: ChatSession
+    /// 主页带过来的首条输入：进入对话后自动发送一次。
+    let initialPrompt: String?
 
-    public init(session: ChatSession) {
+    public init(session: ChatSession, initialPrompt: String? = nil) {
         self.session = session
+        self.initialPrompt = initialPrompt
     }
 
     public var body: some View {
@@ -305,9 +350,49 @@ public struct WatchChatView: View {
         .sheet(isPresented: $showingDictation, onDismiss: { viewModel.reload() }) {
             WatchDictationView(session: session)
         }
-        .onAppear {
-            viewModel.configure(with: container, session: session)
+        // 对话页底部常驻原生输入框：打字是主路径，工具栏的麦克风只是可选项。
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 2) {
+                if let errorText = viewModel.errorText {
+                    Text(errorText)
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                }
+                HStack(spacing: 6) {
+                    TextField("输入", text: $draft)
+                        .submitLabel(.send)
+                        .onSubmit { send() }
+                        .disabled(viewModel.isGenerating)
+                    Button {
+                        send()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isGenerating)
+                }
+            }
+            .padding(.horizontal, AppSpacing.s)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial)
         }
+        .task {
+            viewModel.configure(with: container, session: session)
+            guard !didSendInitial else { return }
+            didSendInitial = true
+            if let initialPrompt, !initialPrompt.isEmpty {
+                await viewModel.send(initialPrompt)
+            }
+        }
+    }
+
+    @MainActor
+    private func send() {
+        let prompt = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty, !viewModel.isGenerating else { return }
+        draft = ""
+        Task { await viewModel.send(prompt) }
     }
 }
 
@@ -315,6 +400,7 @@ public struct WatchChatView: View {
 public final class WatchChatViewModel: ObservableObject {
     @Published var messages: [ChatMessage] = []
     @Published var isGenerating = false
+    @Published var errorText: String?
 
     private var container: WatchContainer?
     private var session: ChatSession?
@@ -336,6 +422,40 @@ public final class WatchChatViewModel: ObservableObject {
         Task {
             let messages = (try? await container.chatStore.fetchMessages(sessionID: session.id)) ?? []
             self.messages = messages
+        }
+    }
+
+    /// 发送一条文本。主页输入框、对话页输入框和听写面板共用这一条路径，
+    /// 因此打字和语音的行为完全一致（模型、助手、上下文预算都相同）。
+    public func send(_ prompt: String) async {
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !isGenerating, let container, let session else { return }
+        isGenerating = true
+        errorText = nil
+        defer { isGenerating = false }
+        do {
+            let models = try await container.configurationStore.fetchModels()
+            let defaultID = container.preferencesStore.preferences.defaultModelID
+            guard let model = models.first(where: { $0.id == defaultID }) ?? models.first else {
+                errorText = "请先在 iPhone 上同步一个模型"
+                return
+            }
+            let assistants = try await container.configurationStore.fetchAssistants()
+            let assistant = assistants.first(where: { $0.isDefault }) ?? AssistantProfile.builtInDefault
+            let history = (try? await container.chatStore.fetchMessages(sessionID: session.id)) ?? []
+            let request = TurnRequest(
+                session: session,
+                history: history,
+                input: text,
+                model: model,
+                assistant: assistant,
+                preferences: container.preferencesStore.preferences
+            )
+            // ChatService 负责持久化，这里只把流抽干。
+            for try await _ in container.chatService.turn(request) {}
+            loadHistory()
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 }

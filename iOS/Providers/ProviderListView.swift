@@ -218,6 +218,13 @@ public struct ProviderEditView: View {
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                if viewModel.isPlainHTTP {
+                    // http 现在允许（自建端点 / 局域网），但 API Key 会明文上行。
+                    Label("这是 http 地址，API Key 会以明文发送；能上 https 就用 https。",
+                          systemImage: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
                 SecureField("API Key", text: $viewModel.apiKey)
                     .textContentType(.password)
                     .autocorrectionDisabled()
@@ -367,6 +374,13 @@ public final class ProviderEditViewModel: ObservableObject {
     public var isValid: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Drives the "unencrypted" hint under the Base URL field.
+    public var isPlainHTTP: Bool {
+        baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .hasPrefix("http://")
     }
 
     /// Persists the form. Returns `true` when the caller may dismiss.

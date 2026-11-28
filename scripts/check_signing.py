@@ -10,7 +10,9 @@ Verifies:
 """
 from __future__ import annotations
 
+import json
 import plistlib
+import struct
 import pathlib
 import sys
 
@@ -134,6 +136,37 @@ def main() -> int:
     check("WristAISideload.xcodeproj" in script, "ipa-sideload 没有使用侧载工程")
     check("Complication" in script, "ipa-sideload 缺少“不得包含表盘扩展”的断言")
     check(sideload["artifacts"], "ipa-sideload 没有产物路径")
+
+    # ---- app icons: every slot exists at the right pixel size -------------
+    for catalog in ("iOS/Resources/Assets.xcassets/AppIcon.appiconset",
+                    "WatchOS/Resources/Assets.xcassets/AppIcon.appiconset"):
+        folder = ROOT / catalog
+        data = json.loads((folder / "Contents.json").read_text(encoding="utf-8"))
+        check(bool(data["images"]), f"{catalog}: Contents.json 没有槽位")
+        has_marketing = any(i["idiom"].endswith("marketing") and i["size"] == "1024x1024"
+                            for i in data["images"])
+        check(has_marketing, f"{catalog}: 缺少 1024x1024 marketing 槽位")
+        for entry in data["images"]:
+            file = folder / entry["filename"]
+            check(file.exists(), f"{catalog}: 缺少文件 {entry['filename']}")
+            if not file.exists():
+                continue
+            width, height = struct.unpack(">II", file.read_bytes()[16:24])
+            pt = float(entry["size"].split("x")[0])
+            scale = int(entry["scale"].rstrip("x"))
+            expected = int(round(pt * scale))
+            check(width == height == expected,
+                  f"{catalog}: {entry['filename']} 是 {width}x{height}，槽位 {entry['size']}@{entry['scale']} 要求 {expected}px")
+
+    # ---- ATS: plain http must actually be reachable ----------------------
+    for plist in ("iOS/Info.plist", "WatchOS/Info.plist"):
+        ats = plistlib.loads((ROOT / plist).read_bytes()).get("NSAppTransportSecurity", {})
+        check(ats.get("NSAllowsArbitraryLoads") is True,
+              f"{plist}: 未开启 NSAllowsArbitraryLoads，http:// 自建端点会被 ATS 拦掉")
+    for spec_name in ("project.yml", "project-sideload.yml"):
+        spec_text = (ROOT / spec_name).read_text(encoding="utf-8")
+        check(spec_text.count("NSAllowsArbitraryLoads: true") == 2,
+              f"{spec_name}: 两个 target 都要开启 NSAllowsArbitraryLoads")
 
     print(f"检查项：{checks}")
     if failures:

@@ -127,10 +127,16 @@ public struct BaseURLNormalizer: Sendable {
     /// The root URL shown back to the user in the provider editor.
     public var displayURL: URL { url }
 
-    /// Whether the URL uses plain HTTP. Only allowed for loopback hosts.
+    /// Whether the URL uses plain HTTP. Self-hosted / LAN endpoints are a
+    /// first-class use case, so this is allowed everywhere — the provider
+    /// editor only warns that the key travels unencrypted.
+    public var isInsecure: Bool {
+        url.scheme?.lowercased() == "http"
+    }
+
+    /// Whether the URL is plain HTTP *and* loopback (the lowest-risk case).
     public var isInsecureLoopback: Bool {
-        guard url.scheme?.lowercased() == "http" else { return false }
-        return Self.isLoopback(url)
+        isInsecure && Self.isLoopback(url)
     }
 
     public static func isLoopback(_ url: URL) -> Bool {
@@ -138,8 +144,12 @@ public struct BaseURLNormalizer: Sendable {
         return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
     }
 
-    /// Validates a URL for saving. Rejects non-loopback HTTP so the app never
-    /// needs a global ATS exception, and rejects schemes URLSession cannot use.
+    /// Validates a URL for saving.
+    ///
+    /// Plain `http://` is accepted for any host (LAN boxes, reverse proxies,
+    /// local Ollama / vLLM): the app relaxes ATS with `NSAllowsArbitraryLoads`
+    /// and the editor shows an "unencrypted" warning instead of blocking the
+    /// save. Only schemes `URLSession` cannot use are rejected.
     public static func validate(_ raw: String) -> Result<URL, APIError> {
         guard let normalized = BaseURLNormalizer(raw) else {
             return .failure(.invalidBaseURL(raw))
@@ -147,9 +157,6 @@ public struct BaseURLNormalizer: Sendable {
         guard let scheme = normalized.url.scheme?.lowercased(),
               scheme == "http" || scheme == "https" else {
             return .failure(.invalidBaseURL(raw))
-        }
-        if scheme == "http" && !isLoopback(normalized.url) {
-            return .failure(.invalidBaseURL("仅允许 https:// 地址，本机地址除外"))
         }
         return .success(normalized.url)
     }

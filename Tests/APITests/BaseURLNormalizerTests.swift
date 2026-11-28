@@ -46,11 +46,13 @@ final class BaseURLNormalizerTests: XCTestCase {
         XCTAssertNil(BaseURLNormalizer(""))
     }
 
-    func testRejectsNonLoopbackHTTP() throws {
+    func testAllowsPlainHTTP() throws {
+        // 自建端点（局域网 / 反代 / ollama）常用 http，不再拦在保存前；
+        // 明文风险由编辑器里的警告提示。
         let result = BaseURLNormalizer.validate("http://example.com")
-        XCTAssertTrue(result.isFailure)
-        if case .failure(let error) = result {
-            XCTAssertEqual(error, .invalidBaseURL("仅允许 https:// 地址，本机地址除外"))
+        XCTAssertTrue(result.isSuccess)
+        if case .success(let url) = result {
+            XCTAssertEqual(url.absoluteString, "http://example.com")
         }
     }
 
