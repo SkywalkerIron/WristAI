@@ -2,10 +2,11 @@
 
 iPhone + Apple Watch 原生 AI 对话客户端（iOS 18 / watchOS 11，Swift 6 严格并发）。
 
-> **当前状态：尚未编译验证。** 本仓库的代码、`project.yml` 与 `codemagic.yaml` 都是在没有 Xcode 的环境中写的，
-> 从未运行过 `xcodegen` / `xcodebuild` / 单元测试。第一次在 Mac 上构建时请预期需要修编译错误。
-> 已知限制与待验证项见 [`Docs/KNOWN_ISSUES.md`](Docs/KNOWN_ISSUES.md)，本轮修复记录见
-> [`Docs/REPAIR_NOTES.md`](Docs/REPAIR_NOTES.md)。
+> **当前状态：已通过云端验证构建（Codemagic，2026-11-28）。** 构建 #8 在 macOS 构建机上跑通
+> `xcodegen generate` → iOS 模拟器编译 → watchOS 模拟器编译 → 单元测试：**99 个测试全部通过（0 失败）**，
+> 耗时约 3 分 20 秒，产物 `TestResults.xcresult` 已校验 SHA-256。
+> 仍未验证的部分：真机运行、签名/归档（`release` 工作流需要 `TEAM_ID` 与代码签名配置）、TestFlight 上传。
+> 已知限制见 [`Docs/KNOWN_ISSUES.md`](Docs/KNOWN_ISSUES.md)，修复记录见 [`Docs/REPAIR_NOTES.md`](Docs/REPAIR_NOTES.md)。
 
 ## 功能概览
 
