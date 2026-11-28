@@ -367,7 +367,13 @@ public final class ChatViewModel: ObservableObject {
     }
 
     public func speak(_ message: ChatMessage) {
-        container?.speechCoordinator.speak(message.content, settings: container.preferencesStore.preferences.voiceSettings)
+        // Unwrap once: the second use (`preferencesStore`) sits inside the
+        // argument list, where `container?.` does not carry over.
+        guard let container else { return }
+        container.speechCoordinator.speak(
+            message.content,
+            settings: container.preferencesStore.preferences.voiceSettings
+        )
     }
 
     public func stopSpeak() {
