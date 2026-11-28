@@ -66,6 +66,27 @@ public struct MessageBubble: View {
     private var bubbleContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let reasoning = message.reasoningContent, !reasoning.isEmpty {
+                // `DisclosureGroup` does not exist on watchOS, so the watch gets
+                // a plain toggle button with the same collapsed-by-default
+                // behaviour.
+                #if os(watchOS)
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        reasoningExpanded.toggle()
+                    } label: {
+                        Label("思考过程", systemImage: reasoningExpanded ? "brain" : "brain.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    if reasoningExpanded {
+                        Text(reasoning)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 4)
+                    }
+                }
+                #else
                 DisclosureGroup(isExpanded: $reasoningExpanded) {
                     Text(reasoning)
                         .font(.footnote)
@@ -76,6 +97,7 @@ public struct MessageBubble: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                #endif
             }
             SimpleMarkdownView(message.content, compact: false)
                 .modifier(SelectableTextModifier())

@@ -272,9 +272,11 @@ public struct ChatCompletionRequestDTO: Encodable, Sendable {
         try container.encodeIfPresent(stop, forKey: .stop)
         try container.encodeIfPresent(reasoningEffort, forKey: .reasoningEffort)
         try container.encodeIfPresent(streamOptions, forKey: .streamOptions)
-        // Vendor extensions are written into the same top level object.
+        // Vendor extensions are written into the same top level object. A second
+        // keyed container is required: `container` is keyed by `CodingKeys`, so
+        // it cannot take a `DynamicKey` (that was a compile error).
         if !extra.isEmpty {
-            var dynamic = container
+            var dynamic = encoder.container(keyedBy: DynamicKey.self)
             for (key, value) in extra {
                 try dynamic.encode(value, forKey: DynamicKey(key))
             }
