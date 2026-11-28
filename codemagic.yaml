@@ -102,7 +102,7 @@ workflows:
       # 取消下面 3 行注释（否则 archive 会因找不到签名身份而失败）。
       # ios_signing:
       #   distribution_type: app_store
-      #   bundle_identifier: com.wristai.app
+      #   bundle_identifier: com.skywalkeriron.wristai
     triggering:
       events: []
       # 仅手动触发，不会自动构建
@@ -283,4 +283,93 @@ workflows:
           unzip -l build/WristAI-unsigned.ipa | head -40
     artifacts:
       - $CM_BUILD_DIR/build/WristAI-unsigned.ipa
+
+  ipa-sideload:
+    name: "侧载 IPA（只有 iPhone + Watch，无表盘扩展）"
+    max_build_duration: 60
+    environment:
+      xcode: "16.4"
+      vars:
+        SCHEME: WristAISideload
+        # 侧载包只允许两层 bundle：主 App + watch App。
+        # 表盘扩展会额外注册第三个 App ID，免费个人团队经常报
+        # "Developer error 9400: An App ID ... is not available"。
+        EXPECTED_APP_ID: com.skywalkeriron.wristai
+        EXPECTED_WATCH_ID: com.skywalkeriron.wristai.watch
+    triggering:
+      events: []
+      # 仅手动触发
+    scripts:
+      - name: "安装 XcodeGen"
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
+      - name: "生成侧载工程（不含表盘扩展）"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodegen generate --project . --spec project-sideload.yml
+          xcodebuild -list -project WristAISideload.xcodeproj
+      - name: "归档（关闭签名）"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          rm -rf build/WristAISideload.xcarchive
+          xcodebuild archive \
+            -project WristAISideload.xcodeproj \
+            -scheme "$SCHEME" \
+            -archivePath "$CM_BUILD_DIR/build/WristAISideload.xcarchive" \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY=""
+      - name: "校验嵌套结构（侧载要求）"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          APP="build/WristAISideload.xcarchive/Products/Applications/WristAI.app"
+          WATCH="$APP/Watch/WristAIWatch.app"
+          test -d "$APP"   || { echo "❌ 缺少 WristAI.app"; exit 1; }
+          test -d "$WATCH" || { echo "❌ 缺少 Watch/WristAIWatch.app（WatchBridge 要求这个路径）"; find "$APP" -maxdepth 3 -name '*.app' -print; exit 1; }
+
+          # 1) 不允许出现表盘扩展
+          if find "$APP" -name "*Complication*" | grep -q .; then
+            echo "❌ 侧载包里仍有表盘扩展："
+            find "$APP" -name "*Complication*"
+            exit 1
+          fi
+          echo "✅ 没有表盘扩展"
+
+          # 2) Bundle ID 与关联字段必须严格匹配
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist" | tee /tmp/app_id
+          /usr/libexec/PlistBuddy -c "Print :WKAppBundleIdentifier" "$APP/Info.plist" | tee /tmp/wk_app
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$WATCH/Info.plist" | tee /tmp/watch_id
+          /usr/libexec/PlistBuddy -c "Print :WKCompanionAppBundleIdentifier" "$WATCH/Info.plist" | tee /tmp/wk_companion
+
+          test "$(cat /tmp/app_id)" = "$EXPECTED_APP_ID" || { echo "❌ 主 App Bundle ID 不符"; exit 1; }
+          test "$(cat /tmp/watch_id)" = "$EXPECTED_WATCH_ID" || { echo "❌ Watch Bundle ID 不符"; exit 1; }
+          test "$(cat /tmp/wk_app)" = "$EXPECTED_WATCH_ID" || { echo "❌ WKAppBundleIdentifier 未指向 watch App"; exit 1; }
+          test "$(cat /tmp/wk_companion)" = "$EXPECTED_APP_ID" || { echo "❌ WKCompanionAppBundleIdentifier 未指向主 App"; exit 1; }
+          test "$(/usr/libexec/PlistBuddy -c 'Print :WKApplication' "$WATCH/Info.plist")" = "true" || { echo "❌ watch App 缺少 WKApplication=true"; exit 1; }
+          echo "✅ Bundle ID / WKCompanionAppBundleIdentifier / WKApplication 全部匹配"
+      - name: "打包侧载 IPA"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          APP="build/WristAISideload.xcarchive/Products/Applications/WristAI.app"
+          rm -rf build/ipa-sideload
+          mkdir -p build/ipa-sideload/Payload
+          cp -R "$APP" build/ipa-sideload/Payload/
+          cd build/ipa-sideload
+          zip -qry "$CM_BUILD_DIR/build/WristAI-sideload-unsigned.ipa" Payload
+          cd "$CM_BUILD_DIR"
+          ls -lh build/WristAI-sideload-unsigned.ipa
+          echo "== IPA 内的 bundle 清单 =="
+          unzip -l build/WristAI-sideload-unsigned.ipa | grep -E "\.app/Info\.plist|\.appex/Info\.plist" || true
+    artifacts:
+      - $CM_BUILD_DIR/build/WristAI-sideload-unsigned.ipa
+
 

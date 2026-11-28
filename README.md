@@ -84,13 +84,34 @@ xcodebuild build -project WristAI.xcodeproj -scheme WristAIWatch \
 
 ### Codemagic 云端构建
 
-`codemagic.yaml` 里有三个**仅手动触发**的工作流（`triggering.events: []`，推代码不会自动跑）：
+`codemagic.yaml` 里有五个**仅手动触发**的工作流（`triggering.events: []`，推代码不会自动跑）：
 
 | 工作流 | 作用 | 需要签名 |
 |--------|------|----------|
 | `validate` | 生成工程 → 跑单元测试 → 编译 iOS/Watch（模拟器，免签名） | 否 |
+| `ipa-unsigned` | 归档 → 打包**含表盘扩展**的免签名 IPA（`WristAI-unsigned.ipa`） | 否 |
+| `ipa-sideload` | 用 `project-sideload.yml` 归档 → 打包**不含表盘扩展**的侧载 IPA（`WristAI-sideload-unsigned.ipa`） | 否 |
 | `release` | 写入 `CM_BUILD_NUMBER` → 归档 iOS+Watch → 导出 IPA | 是（`TEAM_ID` + 证书/描述文件） |
 | `watch-build` | 单独编译 Watch App，仅做编译验证 | 否 |
+
+### 侧载（iLoader / WatchBridge / SideStore）
+
+免费个人团队每 7 天只能注册 10 个 App ID，侧载工具会为每个嵌套 bundle 各注册一个：
+
+```
+com.skywalkeriron.wristai                      iPhone 主程序
+com.skywalkeriron.wristai.watch                Watch 程序
+com.skywalkeriron.wristai.watch.complications  表盘扩展（只有 ipa-unsigned 才有）
+```
+
+第三个 ID 常触发 `Developer error 9400: An App ID ... is not available`。所以侧载请用
+`ipa-sideload` 工作流的产物：它只包含前两个 bundle，iPhone 配置、WatchConnectivity、
+模型选择、语音输入、AI 对话全部保留，只是暂时没有表盘复杂功能。
+
+```bash
+xcodegen generate --project . --spec project-sideload.yml   # 生成 WristAISideload.xcodeproj
+python3 scripts/check_signing.py                            # 静态校验（53 项）
+```
 
 `release` 在 Codemagic 控制台需要配置：
 

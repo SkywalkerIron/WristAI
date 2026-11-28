@@ -13,7 +13,7 @@ public protocol SecretStore: Sendable {
 }
 
 public enum SecretStoreKeys {
-    public static let service = "com.wristai.app.secrets"
+    public static let service = "com.skywalkeriron.wristai.secrets"
     public static let apiKeyPrefix = "provider.apikey."
 
     /// Keychain identifier for a provider's API key.

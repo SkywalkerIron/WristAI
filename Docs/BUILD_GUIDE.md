@@ -127,12 +127,15 @@ security find-identity -v -p codesigning
 
 ### Watch App 无法安装
 
-确保 iPhone 和 Watch App 的 Bundle ID 前缀一致：
+确保 iPhone 和 Watch App 的 Bundle ID 前缀一致（Watch ID 必须是主 App ID 的子标识符）：
 
 ```
-iPhone: com.wristai.app
-Watch: com.wristai.app.watchkitapp
+iPhone: com.skywalkeriron.wristai
+Watch:  com.skywalkeriron.wristai.watch
+表盘:   com.skywalkeriron.wristai.watch.complications   （仅 ipa-unsigned）
 ```
+
+侧载（免费个人团队）请用 `ipa-sideload` 工作流，它不含表盘扩展，只需要注册前两个 App ID。
 
 ### 首次构建建议操作流程
 

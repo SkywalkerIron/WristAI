@@ -9,7 +9,7 @@
     <key>CFBundleExecutable</key>
     <string>$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>
-    <string>com.wristai.app</string>
+    <string>com.skywalkeriron.wristai</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -52,6 +52,6 @@
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
     <key>WKAppBundleIdentifier</key>
-    <string>com.wristai.app.watchkitapp</string>
+    <string>com.skywalkeriron.wristai.watch</string>
 </dict>
 </plist>

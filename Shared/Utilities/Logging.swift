@@ -8,7 +8,7 @@ public struct AppLogger: Sendable {
     public let category: String
     private let logger: os.Logger
 
-    public init(subsystem: String = "com.wristai.app", category: String) {
+    public init(subsystem: String = "com.skywalkeriron.wristai", category: String) {
         self.subsystem = subsystem
         self.category = category
         self.logger = os.Logger(subsystem: subsystem, category: category)

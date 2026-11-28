@@ -1,0 +1,130 @@
+# WristAISideload — 侧载专用工程（不含表盘扩展）
+#
+# 为什么单独一份 spec：免费 Apple 个人团队（Personal Team）通过 iLoader /
+# WatchBridge 侧载时，签名工具会给每个嵌套 bundle 注册一个 App ID，形如
+#   com.skywalkeriron.wristai.<TEAMID>
+#   com.skywalkeriron.wristai.<TEAMID>.watch
+#   com.skywalkeriron.wristai.<TEAMID>.watch.complications   ← 这一步常报
+#   "Developer error 9400: An App ID ... is not available"
+# 免费账号每 7 天只能注册 10 个 App ID，第三个嵌套 ID 很容易失败。
+# 这份工程只保留 iOS App + watchOS App 两层嵌套，表盘扩展完全不参与构建，
+# 因此 IPA 里只有两个需要注册的 bundle。核心功能（iPhone 配置、WatchConnectivity、
+# 模型选择、语音输入、AI 对话）与主工程完全一致，源码是同一套。
+#
+# 生成命令：xcodegen generate --project . --spec project-sideload.yml
+# 产物工程：WristAISideload.xcodeproj（与主工程 WristAI.xcodeproj 并存）
+
+name: WristAISideload
+options:
+  bundleIdPrefix: com.skywalkeriron
+  generateEmptyDirs: false
+
+targets:
+  WristAI:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: iOS
+      - path: Shared
+    info:
+      # 与主工程共用同一份 Info.plist：Bundle ID 必须保持一致，
+      # 否则已注册的 App ID 复用不上，又会多消耗一个免费额度。
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: WristAI
+        CFBundleIdentifier: com.skywalkeriron.wristai
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        LSRequiresIPhoneOS: true
+        NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
+        NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
+        WKAppBundleIdentifier: com.skywalkeriron.wristai.watch
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UIRequiresFullScreen: true
+        UILaunchScreen:
+          UIColorName: AccentColor
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
+    entitlements:
+      path: iOS/WristAI.entitlements
+      properties: {}
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        WATCHOS_DEPLOYMENT_TARGET: "11.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      # 只有这一层嵌入：WristAI.app/Watch/WristAIWatch.app
+      - target: WristAIWatch
+        embed: true
+
+  WristAIWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: WatchOS
+      - path: Shared
+    info:
+      path: WatchOS/Info.plist
+      properties:
+        CFBundleDisplayName: WristAI
+        CFBundleIdentifier: com.skywalkeriron.wristai.watch
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
+        NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.skywalkeriron.wristai
+        WKRunsIndependentlyOfCompanionApp: true
+        CFBundleURLTypes:
+          - CFBundleURLName: com.skywalkeriron.wristai.watch
+            CFBundleURLSchemes:
+              - wristai
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai.watch
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "4"
+        WATCHOS_DEPLOYMENT_TARGET: "11.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
+    # 故意没有 dependencies：表盘扩展不参与侧载构建
+
+schemes:
+  WristAISideload:
+    build:
+      targets:
+        # 手表 App 是 iOS App 的 target dependency，会自动一起构建；
+        # 不需要在这里列 WristAIWatch，否则 archive 会重复处理。
+        WristAI: all
+    run:
+      config: Debug
+      device: "iPhone 16"
+    archive:
+      config: Release

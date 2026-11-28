@@ -1,6 +1,6 @@
 name: WristAI
 options:
-  bundleIdPrefix: com.wristai
+  bundleIdPrefix: com.skywalkeriron
   generateEmptyDirs: false
 
 targets:
@@ -18,13 +18,13 @@ targets:
       path: iOS/Info.plist
       properties:
         CFBundleDisplayName: WristAI
-        CFBundleIdentifier: com.wristai.app
+        CFBundleIdentifier: com.skywalkeriron.wristai
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         LSRequiresIPhoneOS: true
         NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
         NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
-        WKAppBundleIdentifier: com.wristai.app.watchkitapp
+        WKAppBundleIdentifier: com.skywalkeriron.wristai.watch
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIRequiresFullScreen: true
@@ -43,7 +43,7 @@ targets:
       properties: {}
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app
+        PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
@@ -78,7 +78,7 @@ targets:
       path: WatchOS/Info.plist
       properties:
         CFBundleDisplayName: WristAI
-        CFBundleIdentifier: com.wristai.app.watchkitapp
+        CFBundleIdentifier: com.skywalkeriron.wristai.watch
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
@@ -86,12 +86,12 @@ targets:
         # `WKApplication` marks this bundle as a watchOS app (not an extension);
         # `WKCompanionAppBundleIdentifier` points at the iOS app.
         WKApplication: true
-        WKCompanionAppBundleIdentifier: com.wristai.app
+        WKCompanionAppBundleIdentifier: com.skywalkeriron.wristai
         WKRunsIndependentlyOfCompanionApp: true
         # `wristai://new-chat` / `wristai://dictation` are opened by the
         # complication's `widgetURL` and handled by `WatchHomeView.onOpenURL`.
         CFBundleURLTypes:
-          - CFBundleURLName: com.wristai.app.watchkitapp
+          - CFBundleURLName: com.skywalkeriron.wristai.watch
             CFBundleURLSchemes:
               - wristai
         # Same ATS relaxation as the phone: the watch performs its own requests
@@ -100,7 +100,7 @@ targets:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.watchkitapp
+        PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai.watch
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
@@ -127,14 +127,14 @@ targets:
       path: WatchWidgets/Info.plist
       properties:
         CFBundleDisplayName: WristAI Complication
-        CFBundleIdentifier: com.wristai.app.watchkitapp.watchcomplication
+        CFBundleIdentifier: com.skywalkeriron.wristai.watch.complications
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.watchkitapp.watchcomplication
+        PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai.watch.complications
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
@@ -156,12 +156,12 @@ targets:
       path: Tests/Info.plist
       properties:
         CFBundleDisplayName: WristAITests
-        CFBundleIdentifier: com.wristai.app.tests
+        CFBundleIdentifier: com.skywalkeriron.wristai.tests
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai.tests
         SWIFT_VERSION: "6.0"
         SWIFT_STRICT_CONCURRENCY: complete
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
