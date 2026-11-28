@@ -9,77 +9,79 @@ public struct WatchManagerView: View {
     public init() {}
 
     public var body: some View {
-        List {
-            Section("连接状态") {
-                HStack {
-                    Label("激活", systemImage: "checkmark.circle.fill")
-                        .foregroundStyle(viewModel.linkState == .notSupported ? .secondary : .green)
-                    Spacer()
-                    Text(viewModel.stateText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                HStack {
-                    Label("可达", systemImage: "antenna.radiowave.left.and.right")
-                    Spacer()
-                    Text(viewModel.reachabilityText)
-                        .font(.caption)
-                        .foregroundStyle(viewModel.isReachable ? .green : .secondary)
-                }
-                HStack {
-                    Label("已安装", systemImage: "applewatch")
-                    Spacer()
-                    Text(viewModel.installedText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let error = viewModel.lastError {
-                    Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
-            }
-
-            Section("同步") {
-                HStack {
-                    Label("上次同步", systemImage: "arrow.clockwise")
-                    Spacer()
-                    if let date = viewModel.lastSyncDate {
-                        Text(date, style: .relative)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("从未")
+        NavigationStack {
+            List {
+                Section("连接状态") {
+                    HStack {
+                        Label("激活", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(viewModel.linkState == .notSupported ? Color.secondary : Color.green)
+                        Spacer()
+                        Text(viewModel.stateText)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                }
-                Button("立即同步配置") {
-                    viewModel.syncConfiguration()
-                }
-                Toggle("同步聊天记录", isOn: $viewModel.syncChatHistory)
-                    .onChange(of: viewModel.syncChatHistory) { _, newValue in
-                        container.preferencesStore.update { prefs in prefs.syncChatHistory = newValue }
+                    HStack {
+                        Label("可达", systemImage: "antenna.radiowave.left.and.right")
+                        Spacer()
+                        Text(viewModel.reachabilityText)
+                            .font(.caption)
+                            .foregroundStyle(viewModel.isReachable ? Color.green : Color.secondary)
                     }
-            }
+                    HStack {
+                        Label("已安装", systemImage: "applewatch")
+                        Spacer()
+                        Text(viewModel.installedText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let error = viewModel.lastError {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                }
 
-            Section("手表网络") {
-                Picker("联网模式", selection: $viewModel.networkingMode) {
-                    ForEach(WatchNetworkingMode.allCases, id: \.self) { mode in
-                        Text(mode.displayName).tag(mode)
+                Section("同步") {
+                    HStack {
+                        Label("上次同步", systemImage: "arrow.clockwise")
+                        Spacer()
+                        if let date = viewModel.lastSyncDate {
+                            Text(date, style: .relative)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("从未")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    Button("立即同步配置") {
+                        viewModel.syncConfiguration()
+                    }
+                    Toggle("同步聊天记录", isOn: $viewModel.syncChatHistory)
+                        .onChange(of: viewModel.syncChatHistory) { _, newValue in
+                            container.preferencesStore.update { prefs in prefs.syncChatHistory = newValue }
+                        }
                 }
-                .onChange(of: viewModel.networkingMode) { _, newValue in
-                    container.preferencesStore.update { prefs in prefs.watchNetworkingMode = newValue }
+
+                Section("手表网络") {
+                    Picker("联网模式", selection: $viewModel.networkingMode) {
+                        ForEach(WatchNetworkingMode.allCases, id: \.self) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .onChange(of: viewModel.networkingMode) { _, newValue in
+                        container.preferencesStore.update { prefs in prefs.watchNetworkingMode = newValue }
+                    }
+                    Text("直连模式下手表自行请求 API；中继模式通过 iPhone 转发，仅当手机可达时可用。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("直连模式下手表自行请求 API；中继模式通过 iPhone 转发，仅当手机可达时可用。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-        }
-        .navigationTitle("手表")
-        .onAppear {
-            viewModel.configure(with: container)
-            viewModel.refresh()
+            .navigationTitle("手表")
+            .onAppear {
+                viewModel.configure(with: container)
+                viewModel.refresh()
+            }
         }
     }
 }
@@ -96,21 +98,35 @@ public final class WatchManagerViewModel: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
 
     public func configure(with container: AppContainer) {
+        // `onAppear` fires every time the tab is shown; without clearing, each
+        // visit would add another set of subscriptions.
+        cancellables.removeAll()
         self.container = container
         syncChatHistory = container.preferencesStore.preferences.syncChatHistory
         networkingMode = container.preferencesStore.preferences.watchNetworkingMode
 
-        if let link = container.watchLink as? WatchLink {
-            link.$state.sink { [weak self] state in
-                self?.linkState = state
-            }.store(in: &cancellables)
-            link.$lastError.sink { [weak self] error in
-                self?.lastError = error
-            }.store(in: &cancellables)
-            link.$lastSyncDate.sink { [weak self] date in
-                self?.lastSyncDate = date
-            }.store(in: &cancellables)
+        guard let link = container.watchLink as? WatchLink else {
+            linkState = container.watchLink.state
+            return
         }
+        linkState = link.state
+        lastError = link.lastError
+        lastSyncDate = link.lastSyncDate
+        link.$state
+            .sink { [weak self] state in
+                Task { @MainActor in self?.linkState = state }
+            }
+            .store(in: &cancellables)
+        link.$lastError
+            .sink { [weak self] error in
+                Task { @MainActor in self?.lastError = error }
+            }
+            .store(in: &cancellables)
+        link.$lastSyncDate
+            .sink { [weak self] date in
+                Task { @MainActor in self?.lastSyncDate = date }
+            }
+            .store(in: &cancellables)
     }
 
     public func refresh() {

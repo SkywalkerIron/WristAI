@@ -17,10 +17,16 @@ public struct ModelListView: View {
                 } else if viewModel.models.isEmpty {
                     EmptyStateView(
                         title: "还没有模型",
-                        subtitle: "添加一个 API 服务并获取模型列表，或手动添加模型 ID。",
+                        subtitle: "先在「设置 → API 服务」添加服务，再获取模型列表；也可以手动添加模型 ID。",
                         icon: "cpu",
-                        actionTitle: "添加模型",
-                        action: { showingAddModel = true }
+                        actionTitle: emptyActionTitle,
+                        action: {
+                            if viewModel.providers.isEmpty {
+                                showingAddModel = true
+                            } else {
+                                viewModel.fetchModelsFromProviders()
+                            }
+                        }
                     )
                 } else {
                     listContent
@@ -29,15 +35,26 @@ public struct ModelListView: View {
             .navigationTitle("模型")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showingAddModel = true
+                    Menu {
+                        Button {
+                            viewModel.fetchModelsFromProviders()
+                        } label: {
+                            Label("从服务获取模型", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                        .disabled(viewModel.isSyncing || viewModel.providers.isEmpty)
+
+                        Button {
+                            showingAddModel = true
+                        } label: {
+                            Label("手动添加模型", systemImage: "plus")
+                        }
                     } label: {
-                        Image(systemName: "plus")
+                        Image(systemName: "ellipsis.circle")
                     }
                 }
             }
             .searchable(text: $viewModel.searchText, prompt: "搜索模型")
-            .sheet(isPresented: $showingAddModel) {
+            .sheet(isPresented: $showingAddModel, onDismiss: { viewModel.refresh() }) {
                 AddModelView()
             }
         }
@@ -45,10 +62,36 @@ public struct ModelListView: View {
             viewModel.configure(with: container)
             viewModel.refresh()
         }
+        .alert("错误", isPresented: $viewModel.showError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "未知错误")
+        }
+    }
+
+    private var emptyActionTitle: String {
+        viewModel.providers.isEmpty ? "手动添加模型" : "从服务获取模型"
     }
 
     private var listContent: some View {
         List {
+            if !viewModel.searchText.isEmpty && viewModel.visibleModels.isEmpty {
+                Text("没有匹配的模型")
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.isSyncing {
+                HStack(spacing: AppSpacing.s) {
+                    ProgressView()
+                    Text("正在获取模型列表…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if let message = viewModel.syncMessage {
+                Label(message, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
             if !viewModel.favorites.isEmpty {
                 Section("收藏") {
                     modelRows(viewModel.favorites)
@@ -56,7 +99,12 @@ public struct ModelListView: View {
             }
             ForEach(viewModel.providerGroups) { provider in
                 Section(provider.name) {
-                    modelRows(viewModel.models.filter { $0.providerID == provider.id })
+                    modelRows(viewModel.models(for: provider))
+                }
+            }
+            if !viewModel.hiddenModels.isEmpty {
+                Section("已隐藏") {
+                    modelRows(viewModel.hiddenModels)
                 }
             }
         }
@@ -68,19 +116,24 @@ public struct ModelListView: View {
         ForEach(models) { model in
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(model.displayName)
-                        .font(.body)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(model.displayName)
+                            .font(.body)
+                            .lineLimit(1)
+                        if viewModel.isDefault(model) {
+                            Text("默认")
+                                .font(.caption2)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.green.opacity(0.2), in: Capsule())
+                                .foregroundStyle(.green)
+                        }
+                    }
                     Text(model.modelID)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if model.isFavorite {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(.yellow)
-                }
                 Button {
                     viewModel.toggleFavorite(model)
                 } label: {
@@ -110,58 +163,168 @@ public final class ModelListViewModel: ObservableObject {
     @Published var providers: [APIProvider] = []
     @Published var searchText = ""
     @Published var isLoading = false
+    @Published var isSyncing = false
+    @Published var syncMessage: String?
+    @Published var defaultModelID: ModelIdentifier?
+    @Published var showError = false
+    @Published var errorMessage: String?
 
     private var container: AppContainer?
 
     public func configure(with container: AppContainer) {
         self.container = container
+        self.defaultModelID = container.preferencesStore.preferences.defaultModelID
+    }
+
+    public var visibleModels: [AIModel] {
+        let base = models.filter { !$0.isHidden }
+        guard !searchText.isEmpty else { return base }
+        let needle = searchText.lowercased()
+        return base.filter {
+            $0.displayName.lowercased().contains(needle)
+                || $0.modelID.lowercased().contains(needle)
+        }
     }
 
     public var favorites: [AIModel] {
-        models.filter(\.isFavorite)
+        visibleModels.filter { $0.isFavorite }
+    }
+
+    public var hiddenModels: [AIModel] {
+        guard searchText.isEmpty else { return [] }
+        return models.filter { $0.isHidden }
     }
 
     public var providerGroups: [APIProvider] {
-        providers.sorted { $0.sortOrder < $1.sortOrder }
+        let ids = Set(visibleModels.filter { !$0.isFavorite }.map { $0.providerID })
+        return providers
+            .filter { ids.contains($0.id) }
+            .sorted { $0.sortOrder < $1.sortOrder }
+    }
+
+    public func models(for provider: APIProvider) -> [AIModel] {
+        visibleModels.filter { $0.providerID == provider.id && !$0.isFavorite }
+    }
+
+    public func isDefault(_ model: AIModel) -> Bool {
+        defaultModelID == model.id
     }
 
     public func refresh() {
         guard let container else { return }
         isLoading = true
         Task {
-            let models = try await container.configurationStore.fetchModels()
-            let providers = try await container.configurationStore.fetchProviders()
-            await MainActor.run {
+            do {
+                let models = try await container.configurationStore.fetchModels()
+                let providers = try await container.configurationStore.fetchProviders()
                 self.models = models
                 self.providers = providers
-                self.isLoading = false
+                self.defaultModelID = container.preferencesStore.preferences.defaultModelID
+            } catch {
+                self.presentError("加载模型失败：\(APIError.from(error).errorDescription)")
             }
+            self.isLoading = false
+        }
+    }
+
+    /// Pulls `/models` from every configured provider and merges the result with
+    /// the stored rows so favorites, hidden flags and manual entries survive.
+    public func fetchModelsFromProviders() {
+        guard let container, !isSyncing else { return }
+        isSyncing = true
+        syncMessage = nil
+        Task {
+            var total = 0
+            var failures: [String] = []
+            do {
+                let providers = try await container.configurationStore.fetchProviders()
+                let existing = try await container.configurationStore.fetchModels()
+                for provider in providers {
+                    let stored = try? container.secrets.get(provider.apiKeyReference)
+                    let apiKey = stored ?? ""
+                    guard !apiKey.isEmpty else {
+                        failures.append("\(provider.name)：未配置 API Key")
+                        continue
+                    }
+                    do {
+                        let fetched = try await container.client.fetchModels(provider: provider, apiKey: apiKey)
+                        var byID: [ModelIdentifier: AIModel] = [:]
+                        for model in existing {
+                            byID[model.id] = model
+                        }
+                        let merged = fetched.map { fresh -> AIModel in
+                            guard var known = byID[fresh.id] else { return fresh }
+                            known.displayName = fresh.displayName
+                            known.contextWindow = fresh.contextWindow ?? known.contextWindow
+                            known.capabilities = fresh.capabilities
+                            known.lastSeenAt = Date()
+                            return known
+                        }
+                        try await container.configurationStore.saveModels(merged)
+                        total += merged.count
+                    } catch {
+                        failures.append("\(provider.name)：\(APIError.from(error).errorDescription)")
+                    }
+                }
+            } catch {
+                failures.append(APIError.from(error).errorDescription)
+            }
+            self.isSyncing = false
+            if total > 0 {
+                self.syncMessage = "已同步 \(total) 个模型"
+            }
+            if !failures.isEmpty {
+                self.presentError(failures.joined(separator: "\n"))
+            }
+            self.refresh()
         }
     }
 
     public func toggleFavorite(_ model: AIModel) {
         guard let container else { return }
-        var updated = model
-        updated.isFavorite.toggle()
+        var copy = model
+        copy.isFavorite.toggle()
+        let updated = copy
+        if let index = models.firstIndex(where: { $0.id == model.id }) {
+            models[index] = updated
+        }
         Task {
-            try await container.configurationStore.saveModels([updated])
-            refresh()
+            do {
+                try await container.configurationStore.saveModels([updated])
+            } catch {
+                self.presentError("保存失败：\(APIError.from(error).errorDescription)")
+                self.refresh()
+            }
         }
     }
 
     public func toggleHidden(_ model: AIModel) {
         guard let container else { return }
-        var updated = model
-        updated.isHidden.toggle()
+        var copy = model
+        copy.isHidden.toggle()
+        let updated = copy
+        if let index = models.firstIndex(where: { $0.id == model.id }) {
+            models[index] = updated
+        }
         Task {
-            try await container.configurationStore.saveModels([updated])
-            refresh()
+            do {
+                try await container.configurationStore.saveModels([updated])
+            } catch {
+                self.presentError("保存失败：\(APIError.from(error).errorDescription)")
+                self.refresh()
+            }
         }
     }
 
     public func setDefault(_ model: AIModel) {
         guard let container else { return }
         container.preferencesStore.update { prefs in prefs.defaultModelID = model.id }
+        defaultModelID = model.id
+    }
+
+    private func presentError(_ message: String) {
+        errorMessage = message
+        showError = true
     }
 }
 
@@ -174,6 +337,7 @@ public struct AddModelView: View {
     @State private var modelID = ""
     @State private var displayName = ""
     @State private var error: String?
+    @State private var isLoading = false
 
     public init() {}
 
@@ -187,11 +351,29 @@ public struct AddModelView: View {
                         }
                     }
                     TextField("模型 ID", text: $modelID)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
                     TextField("显示名称（可选）", text: $displayName)
                 } header: {
                     Text("手动添加模型")
                 } footer: {
                     Text("如果服务没有提供 /models 接口，可以手动输入模型 ID。")
+                }
+
+                if providers.isEmpty {
+                    Section {
+                        Label("还没有 API 服务，请先在「设置 → API 服务」中添加。", systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
             }
             .navigationTitle("添加模型")
@@ -201,28 +383,65 @@ public struct AddModelView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { save() }
-                        .disabled(provider == nil || modelID.isEmpty)
+                        .disabled(provider == nil || modelID.isEmpty || isLoading)
+                }
+            }
+            .overlay {
+                if isLoading {
+                    ProgressView()
                 }
             }
         }
-        .onAppear {
-            Task {
-                providers = try await container.configurationStore.fetchProviders()
-                provider = providers.first
+        .onAppear(perform: loadProviders)
+    }
+
+    private func loadProviders() {
+        guard providers.isEmpty else { return }
+        Task {
+            do {
+                let stored = try await container.configurationStore.fetchProviders()
+                self.providers = stored
+                if self.provider == nil {
+                    self.provider = stored.first
+                }
+                if stored.isEmpty {
+                    self.error = "请先添加 API 服务"
+                }
+            } catch {
+                self.error = "加载服务失败：\(APIError.from(error).errorDescription)"
             }
         }
     }
 
     private func save() {
         guard let provider else { return }
+        let trimmedID = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedID.isEmpty else { return }
+        let identifier = ModelIdentifier(providerID: provider.id, modelID: trimmedID)
         let model = AIModel(
-            id: ModelIdentifier(providerID: provider.id, modelID: modelID),
-            displayName: displayName.isEmpty ? modelID : displayName,
+            id: identifier,
+            displayName: displayName.isEmpty ? trimmedID : displayName,
             isManual: true
         )
+        error = nil
+        isLoading = true
         Task {
-            try await container.configurationStore.saveModels([model])
-            dismiss()
+            do {
+                let existing = try await container.configurationStore.fetchModels()
+                if var known = existing.first(where: { $0.id == identifier }) {
+                    // Keep favorite/hidden state when re-adding an existing model.
+                    known.displayName = model.displayName
+                    known.isManual = true
+                    try await container.configurationStore.saveModels([known])
+                } else {
+                    try await container.configurationStore.saveModels([model])
+                }
+                self.isLoading = false
+                dismiss()
+            } catch {
+                self.isLoading = false
+                self.error = "保存失败：\(APIError.from(error).errorDescription)"
+            }
         }
     }
 }

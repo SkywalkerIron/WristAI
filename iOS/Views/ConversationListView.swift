@@ -5,12 +5,11 @@ import Combine
 public struct ConversationListView: View {
     @EnvironmentObject private var container: AppContainer
     @StateObject private var viewModel = ConversationListViewModel()
-    @State private var showingSettings = false
 
     public init() {}
 
     public var body: some View {
-        NavigationStack {
+        NavigationStack(path: $viewModel.path) {
             Group {
                 if viewModel.isLoading && viewModel.sessions.isEmpty {
                     LoadingStateView()
@@ -21,6 +20,12 @@ public struct ConversationListView: View {
                         icon: "bubble.left",
                         actionTitle: "新建对话",
                         action: { viewModel.createSession() }
+                    )
+                } else if viewModel.filteredSessions.isEmpty {
+                    ContentUnavailableView(
+                        "没有匹配的对话",
+                        systemImage: "magnifyingglass",
+                        description: Text("换个关键词试试。")
                     )
                 } else {
                     listContent
@@ -34,6 +39,7 @@ public struct ConversationListView: View {
                     } label: {
                         Image(systemName: "square.and.pencil")
                     }
+                    .disabled(viewModel.isCreating)
                 }
             }
             .searchable(text: $viewModel.searchText, prompt: "搜索对话")
@@ -44,6 +50,18 @@ public struct ConversationListView: View {
         .onAppear {
             viewModel.configure(with: container)
             viewModel.refresh()
+        }
+        .onChange(of: viewModel.path) { _, newPath in
+            // The chat screen may have renamed the session (auto title), so
+            // reload whenever the stack returns to the list.
+            if newPath.isEmpty {
+                viewModel.refresh()
+            }
+        }
+        .alert("错误", isPresented: $viewModel.showError) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(viewModel.errorMessage ?? "未知错误")
         }
     }
 
@@ -96,6 +114,12 @@ public final class ConversationListViewModel: ObservableObject {
     @Published var sessions: [ChatSession] = []
     @Published var searchText = ""
     @Published var isLoading = false
+    @Published var isCreating = false
+    /// Drives the `NavigationStack`; appending a freshly created session pushes
+    /// its chat screen immediately.
+    @Published var path: [ChatSession] = []
+    @Published var showError = false
+    @Published var errorMessage: String?
 
     private var container: AppContainer?
 
@@ -105,10 +129,10 @@ public final class ConversationListViewModel: ObservableObject {
 
     public var filteredSessions: [ChatSession] {
         guard !searchText.isEmpty else { return sessions }
-        let lowercased = searchText.lowercased()
+        let needle = searchText.lowercased()
         return sessions.filter {
-            $0.title.lowercased().contains(lowercased)
-                || $0.lastMessagePreview.lowercased().contains(lowercased)
+            $0.title.lowercased().contains(needle)
+                || $0.lastMessagePreview.lowercased().contains(needle)
         }
     }
 
@@ -116,40 +140,72 @@ public final class ConversationListViewModel: ObservableObject {
         guard let container else { return }
         isLoading = true
         Task {
-            let sessions = try await container.chatStore.fetchSessions()
-            await MainActor.run {
-                self.sessions = sessions
-                self.isLoading = false
+            do {
+                let sessions = try await container.chatStore.fetchSessions()
+                self.sessions = MessageOrdering.sorted(sessions)
+            } catch {
+                self.presentError("加载对话失败：\(APIError.from(error).errorDescription)")
             }
+            self.isLoading = false
         }
     }
 
     public func createSession() {
-        guard let container else { return }
+        guard let container, !isCreating else { return }
+        isCreating = true
         Task {
-            let defaultAssistant = try await container.configurationStore.fetchAssistants()
-                .first(where: { $0.isDefault }) ?? AssistantProfile.builtInDefault
-            let session = ChatSession(assistantID: defaultAssistant.id)
-            try await container.chatStore.createSession(session)
-            refresh()
+            do {
+                let assistants = try await container.configurationStore.fetchAssistants()
+                let assistant = assistants.first(where: { $0.isDefault }) ?? .builtInDefault
+                let session = ChatSession(
+                    modelID: container.preferencesStore.preferences.defaultModelID,
+                    assistantID: assistant.id
+                )
+                try await container.chatStore.createSession(session)
+                self.isCreating = false
+                self.refresh()
+                self.path.append(session)
+            } catch {
+                self.isCreating = false
+                self.presentError("新建对话失败：\(APIError.from(error).errorDescription)")
+            }
         }
     }
 
     public func deleteSession(_ session: ChatSession) {
         guard let container else { return }
         Task {
-            try await container.chatStore.deleteSession(id: session.id)
-            refresh()
+            do {
+                try await container.chatStore.deleteSession(id: session.id)
+                self.sessions.removeAll { $0.id == session.id }
+            } catch {
+                self.presentError("删除对话失败：\(APIError.from(error).errorDescription)")
+            }
+            self.refresh()
         }
     }
 
     public func togglePin(_ session: ChatSession) {
         guard let container else { return }
-        var updated = session
-        updated.isPinned.toggle()
-        Task {
-            try await container.chatStore.updateSession(updated)
-            refresh()
+        var copy = session
+        copy.isPinned.toggle()
+        let updated = copy
+        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
+            sessions[index] = updated
         }
+        Task {
+            do {
+                try await container.chatStore.updateSession(updated)
+                self.sessions = MessageOrdering.sorted(self.sessions)
+            } catch {
+                self.presentError("置顶失败：\(APIError.from(error).errorDescription)")
+                self.refresh()
+            }
+        }
+    }
+
+    private func presentError(_ message: String) {
+        errorMessage = message
+        showError = true
     }
 }

@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import SwiftData
 
 /// Root iOS app. `AppContainer` owns every long-lived dependency so all view
 /// models share the same stores, network client and connectivity session.
@@ -13,15 +14,6 @@ struct WristAIApp: App {
                 .environmentObject(container)
                 .environmentObject(container.preferencesStore)
                 .environmentObject(container.syncCoordinator)
-                .preferredColorScheme(colorScheme)
-        }
-    }
-
-    private var colorScheme: ColorScheme? {
-        switch container.preferencesStore.preferences.appearance {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
         }
     }
 }
@@ -45,7 +37,13 @@ public final class AppContainer: ObservableObject {
 
     private init() {
         let secrets = KeychainStore()
-        let container = try! DataStore.makeContainer()
+        let container: ModelContainer
+        do {
+            container = try DataStore.makeContainer()
+        } catch {
+            AppLogger(category: "App").error("persistent store failed: \(error); using in-memory")
+            container = try! DataStore.makeContainer(inMemory: true)
+        }
         let chatStore = SwiftDataChatStore(container: container)
         let configurationStore = SwiftDataConfigurationStore(container: container)
         let client = OpenAIClient()
@@ -103,24 +101,12 @@ public final class AppContainer: ObservableObject {
     }
 }
 
-/// Stable device identifier used to stamp sync envelopes.
-public enum DeviceID {
-    public static var current: String {
-        #if os(iOS)
-        return UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
-        #else
-        return UUID().uuidString
-        #endif
-    }
-}
-
-#if os(iOS)
-import UIKit
-#endif
-
 /// Bottom tab root: 对话 / 模型 / 手表 / 设置.
 struct RootTabView: View {
-    @EnvironmentObject private var container: AppContainer
+    /// `AppContainer` only exposes immutable dependencies, so observing it never
+    /// re-runs `App.body`. Observing the preferences store directly is what makes
+    /// the appearance setting take effect immediately.
+    @EnvironmentObject private var preferencesStore: PreferencesStore
 
     var body: some View {
         TabView {
@@ -132,6 +118,17 @@ struct RootTabView: View {
                 .tabItem { Label("手表", systemImage: "applewatch") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
+        }
+        .preferredColorScheme(preferencesStore.preferences.appearance.preferredColorScheme)
+    }
+}
+
+private extension AppearanceMode {
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
         }
     }
 }

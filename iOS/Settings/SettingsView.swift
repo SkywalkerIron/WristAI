@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import UIKit
 
 /// App settings screen.
 public struct SettingsView: View {
@@ -11,6 +12,19 @@ public struct SettingsView: View {
     public var body: some View {
         NavigationStack {
             List {
+                Section("服务与助手") {
+                    NavigationLink {
+                        ProviderListView()
+                    } label: {
+                        Label("API 服务", systemImage: "server.rack")
+                    }
+                    NavigationLink {
+                        AssistantListView()
+                    } label: {
+                        Label("AI 助手", systemImage: "sparkles")
+                    }
+                }
+
                 Section("默认设置") {
                     Picker("默认模型", selection: $viewModel.defaultModelID) {
                         Text("未选择").tag(nil as ModelIdentifier?)
@@ -29,6 +43,11 @@ public struct SettingsView: View {
                     }
                     .onChange(of: viewModel.defaultAssistantID) { _, newValue in
                         container.preferencesStore.update { prefs in prefs.defaultAssistantID = newValue }
+                    }
+                    if viewModel.models.isEmpty {
+                        Text("还没有模型，请先在「API 服务」中添加服务并获取模型列表。")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 }
 
@@ -49,7 +68,11 @@ public struct SettingsView: View {
                         }
                         Slider(value: $viewModel.voiceRate, in: 0...1, step: 0.05) {
                             Text("语速")
-                        } minimumValueLabel: { Text("慢").font(.caption2) } maximumValueLabel: { Text("快").font(.caption2) }
+                        } minimumValueLabel: {
+                            Text("慢").font(.caption2)
+                        } maximumValueLabel: {
+                            Text("快").font(.caption2)
+                        }
                         .onChange(of: viewModel.voiceRate) { _, newValue in
                             container.preferencesStore.update { prefs in
                                 prefs.voiceSettings.rate = newValue
@@ -99,11 +122,31 @@ public struct SettingsView: View {
                         .onChange(of: viewModel.streamByDefault) { _, newValue in
                             container.preferencesStore.update { prefs in prefs.streamByDefault = newValue }
                         }
-                    Button("导出聊天记录") {
+                    Button {
                         viewModel.exportData()
+                    } label: {
+                        HStack {
+                            Label("导出聊天记录", systemImage: "square.and.arrow.up")
+                            if viewModel.isExporting {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
                     }
+                    .disabled(viewModel.isExporting)
                     Button("清除所有数据", role: .destructive) {
-                        viewModel.clearAll()
+                        viewModel.showClearConfirmation = true
+                    }
+                }
+
+                if let loadError = viewModel.loadError {
+                    Section {
+                        Label(loadError, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Button("重新加载") {
+                            viewModel.refresh()
+                        }
                     }
                 }
 
@@ -126,7 +169,9 @@ public struct SettingsView: View {
                         Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1")
                             .foregroundStyle(.secondary)
                     }
-                    Link("隐私说明", destination: URL(string: "https://example.com/privacy")!)
+                    if let privacyURL = URL(string: "https://example.com/privacy") {
+                        Link("隐私说明", destination: privacyURL)
+                    }
                 }
             }
             .navigationTitle("设置")
@@ -134,8 +179,49 @@ public struct SettingsView: View {
                 viewModel.configure(with: container)
                 viewModel.refresh()
             }
+            .sheet(item: $viewModel.exportFile) { file in
+                ActivityView(activityItems: [file.url])
+            }
+            .alert("错误", isPresented: $viewModel.showError) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(viewModel.errorMessage ?? "未知错误")
+            }
+            .confirmationDialog(
+                "确定要清除所有数据吗？",
+                isPresented: $viewModel.showClearConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("清除全部数据", role: .destructive) {
+                    viewModel.clearAll()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("将删除全部对话、模型、助手和 API Key，且无法恢复。")
+            }
         }
     }
+}
+
+/// Wraps an exported file so it can drive `.sheet(item:)`.
+public struct ExportFile: Identifiable {
+    public let id = UUID()
+    public let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+}
+
+/// Minimal share sheet host.
+struct ActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 @MainActor
@@ -152,6 +238,12 @@ public final class SettingsViewModel: ObservableObject {
     @Published var maxContextMessages = 20
     @Published var maxContextTokens = 8000
     @Published var streamByDefault = true
+    @Published var isExporting = false
+    @Published var exportFile: ExportFile?
+    @Published var loadError: String?
+    @Published var showError = false
+    @Published var errorMessage: String?
+    @Published var showClearConfirmation = false
 
     private var container: AppContainer?
 
@@ -173,40 +265,59 @@ public final class SettingsViewModel: ObservableObject {
     public func refresh() {
         guard let container else { return }
         Task {
-            let models = try await container.configurationStore.fetchModels()
-            let assistants = try await container.configurationStore.fetchAssistants()
-            await MainActor.run {
+            do {
+                let models = try await container.configurationStore.fetchModels()
+                let assistants = try await container.configurationStore.fetchAssistants()
                 self.models = models
                 self.assistants = assistants
+                self.loadError = nil
+            } catch {
+                self.loadError = "加载配置失败：\(APIError.from(error).errorDescription)"
             }
         }
     }
 
     public func exportData() {
-        guard let container else { return }
+        guard let container, !isExporting else { return }
+        isExporting = true
         Task {
-            let exporter = DataExporter(chatStore: container.chatStore, configurationStore: container.configurationStore)
-            let url = try await exporter.exportJSON(
-                preferences: container.preferencesStore.preferences,
-                voice: container.preferencesStore.preferences.voiceSettings
-            )
-            await MainActor.run {
-                let activity = UIActivityViewController(activityItems: [url], applicationActivities: nil)
-                let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-                scene?.windows.first?.rootViewController?.present(activity, animated: true)
+            do {
+                let exporter = DataExporter(
+                    chatStore: container.chatStore,
+                    configurationStore: container.configurationStore
+                )
+                let url = try await exporter.exportJSON(
+                    preferences: container.preferencesStore.preferences,
+                    voice: container.preferencesStore.preferences.voiceSettings
+                )
+                self.exportFile = ExportFile(url: url)
+            } catch {
+                self.presentError("导出失败：\(APIError.from(error).errorDescription)")
             }
+            self.isExporting = false
         }
     }
 
     public func clearAll() {
         guard let container else { return }
         Task {
-            try await container.chatStore.deleteAll()
-            try await container.configurationStore.deleteAll()
-            await MainActor.run {
-                refresh()
+            do {
+                try await container.chatStore.deleteAll()
+                try await container.configurationStore.deleteAll()
+                // The security contract says clearing data also clears API keys.
+                try? container.secrets.removeAll(withPrefix: SecretStoreKeys.apiKeyPrefix)
+                container.preferencesStore.reset()
+                self.configure(with: container)
+                self.refresh()
+            } catch {
+                self.presentError("清除数据失败：\(APIError.from(error).errorDescription)")
             }
         }
+    }
+
+    private func presentError(_ message: String) {
+        errorMessage = message
+        showError = true
     }
 }
 
@@ -218,12 +329,16 @@ public struct ErrorLogView: View {
 
     public var body: some View {
         List {
+            if entries.isEmpty {
+                Text("暂无日志")
+                    .foregroundStyle(.secondary)
+            }
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(entry.level)
                             .font(.caption2.weight(.bold))
-                            .foregroundStyle(entry.level == "ERROR" ? .red : .secondary)
+                            .foregroundStyle(entry.level == "ERROR" ? Color.red : Color.secondary)
                         Spacer()
                         Text(entry.date, style: .time)
                             .font(.caption2)
