@@ -2,20 +2,21 @@ import Foundation
 import XCTest
 
 final class SwiftDataChatStoreTests: XCTestCase {
-    private var container: Any?
-    private var store: Any?
+    /// A missing store is a hard failure, not a silent skip: `setUp` throws if
+    /// the in-memory container cannot be created, and every test uses the store
+    /// unconditionally.
+    private var store: SwiftDataChatStore!
 
     override func setUp() async throws {
-        // SwiftData tests require macOS / Xcode; these tests are written to
-        // compile but the actual store creation is guarded so they can also
-        // run in environments where SwiftData is available.
         let container = try DataStore.makeContainer(inMemory: true)
-        self.container = container
-        self.store = SwiftDataChatStore(container: container)
+        store = SwiftDataChatStore(container: container)
+    }
+
+    override func tearDown() async throws {
+        store = nil
     }
 
     func testCreateAndFetchSession() async throws {
-        guard let store = store as? SwiftDataChatStore else { return }
         let session = ChatSession(title: "Test")
         try await store.createSession(session)
         let fetched = try await store.fetchSession(id: session.id)
@@ -23,7 +24,6 @@ final class SwiftDataChatStoreTests: XCTestCase {
     }
 
     func testAppendAndFetchMessages() async throws {
-        guard let store = store as? SwiftDataChatStore else { return }
         let session = ChatSession(title: "Test")
         try await store.createSession(session)
         let message = ChatMessage(sessionID: session.id, role: .user, content: "Hello")
@@ -34,7 +34,6 @@ final class SwiftDataChatStoreTests: XCTestCase {
     }
 
     func testUpdateMessagePreservesOrder() async throws {
-        guard let store = store as? SwiftDataChatStore else { return }
         let session = ChatSession(title: "Test")
         try await store.createSession(session)
         let m1 = ChatMessage(sessionID: session.id, role: .user, content: "First", order: 1)
@@ -47,7 +46,6 @@ final class SwiftDataChatStoreTests: XCTestCase {
     }
 
     func testDeleteSessionCascades() async throws {
-        guard let store = store as? SwiftDataChatStore else { return }
         let session = ChatSession(title: "Test")
         try await store.createSession(session)
         let message = ChatMessage(sessionID: session.id, role: .user, content: "Hello")
@@ -58,7 +56,6 @@ final class SwiftDataChatStoreTests: XCTestCase {
     }
 
     func testMessageDeduplication() async throws {
-        guard let store = store as? SwiftDataChatStore else { return }
         let session = ChatSession(title: "Test")
         try await store.createSession(session)
         let message = ChatMessage(id: UUID(), sessionID: session.id, role: .user, content: "Hello")
@@ -67,6 +64,16 @@ final class SwiftDataChatStoreTests: XCTestCase {
         try await store.updateMessage(message)
         let messages = try await store.fetchMessages(sessionID: session.id)
         XCTAssertEqual(messages.count, 1)
+    }
+
+    func testFetchMessagesAreOrderedByOrder() async throws {
+        let session = ChatSession(title: "Test")
+        try await store.createSession(session)
+        // Insert out of order on purpose.
+        try await store.appendMessage(ChatMessage(sessionID: session.id, role: .assistant, content: "second", order: 20))
+        try await store.appendMessage(ChatMessage(sessionID: session.id, role: .user, content: "first", order: 10))
+        let messages = try await store.fetchMessages(sessionID: session.id)
+        XCTAssertEqual(messages.map(\.content), ["first", "second"])
     }
 }
 
@@ -132,31 +139,61 @@ final class SwiftDataConfigurationStoreTests: XCTestCase {
 }
 
 final class PreferencesStoreTests: XCTestCase {
+    // `PreferencesStore` is `@MainActor`, so the test method hops onto the main
+    // actor instead of building it inside `MainActor.run` (which would require
+    // every captured value to be `Sendable`).
+    @MainActor
     func testPersistsAcrossInstances() async {
-        let defaults = UserDefaults(suiteName: "com.wristai.tests.\(UUID())")!
-        defer { defaults.removePersistentDomain(forName: "com.wristai.tests") }
+        let suiteName = "com.wristai.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("无法创建 UserDefaults suite \(suiteName)")
+        }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
         let store1 = PreferencesStore(defaults: defaults)
-        await MainActor.run {
-            store1.update { prefs in prefs.maxContextMessages = 42 }
-        }
+        store1.update { prefs in prefs.maxContextMessages = 42 }
+
         let store2 = PreferencesStore(defaults: defaults)
-        await MainActor.run {
-            XCTAssertEqual(store2.preferences.maxContextMessages, 42)
+        XCTAssertEqual(store2.preferences.maxContextMessages, 42)
+    }
+
+    @MainActor
+    func testFreshSuiteUsesDefaults() async {
+        let suiteName = "com.wristai.tests.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suiteName) else {
+            return XCTFail("无法创建 UserDefaults suite \(suiteName)")
         }
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = PreferencesStore(defaults: defaults)
+        XCTAssertEqual(store.preferences.maxContextMessages, UserPreferences.default.maxContextMessages)
+        XCTAssertEqual(store.preferences.voiceSettings, UserPreferences.default.voiceSettings)
     }
 }
 
 final class SecretRedactorTests: XCTestCase {
-    func testRedactsAPIKey() {
-        let text = "Authorization: Bearer sk-abc123def456"
+    // Values are intentionally fake but shaped like real credentials so the
+    // redaction patterns actually match: "sk-" + 12 characters.
+    private let fakeKey = "sk-abc123def456"
+
+    func testRedactsBearerToken() {
+        let text = "Authorization: Bearer \(fakeKey)"
         let redacted = SecretRedactor.redact(text)
-        XCTAssertFalse(redacted.contains("sk-abc123def456"))
+        XCTAssertFalse(redacted.contains("abc123def456"))
+        XCTAssertTrue(redacted.contains("••••"))
     }
 
     func testMasksKey() {
-        let masked = SecretRedactor.mask(key: "sk-abc123def456")
+        let masked = SecretRedactor.mask(key: fakeKey)
         XCTAssertTrue(masked.hasSuffix("f456"))
         XCTAssertFalse(masked.contains("abc123"))
+        XCTAssertEqual(masked.count, 12) // 8 bullets + last 4 characters
+    }
+
+    func testMasksShortKeyWithoutLeakingIt() {
+        let masked = SecretRedactor.mask(key: "abc")
+        XCTAssertEqual(masked, "••••")
+        XCTAssertFalse(masked.contains("abc"))
     }
 
     func testRedactsHeaders() {
@@ -168,6 +205,14 @@ final class SecretRedactorTests: XCTestCase {
 
     func testDetectsSecrets() {
         XCTAssertTrue(SecretRedactor.containsSecret("sk-abc123456789012345"))
+        XCTAssertTrue(SecretRedactor.containsSecret(String(repeating: "a", count: 40)))
         XCTAssertFalse(SecretRedactor.containsSecret("plain text message"))
+    }
+
+    func testRedactedTextIsStable() {
+        // Redacting an already redacted string must not grow it further.
+        let once = SecretRedactor.redact("Bearer \(fakeKey)")
+        let twice = SecretRedactor.redact(once)
+        XCTAssertEqual(once, twice)
     }
 }

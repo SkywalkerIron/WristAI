@@ -99,12 +99,29 @@ final class SyncCodecTests: XCTestCase {
 }
 
 final class SyncCoordinatorTests: XCTestCase {
+    /// Polls instead of sleeping a fixed amount: `SyncCoordinator` applies a
+    /// received envelope in a detached `Task`, so the delay is not deterministic.
+    private func waitUntil(
+        timeout: Duration = .seconds(2),
+        _ condition: () async -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return await condition()
+    }
+
     func testConflictResolutionNewerRevisionWins() async {
         let chatStore = InMemoryChatStore()
         let configStore = InMemoryConfigurationStore()
         let secrets = InMemorySecretStore()
-        let preferences = PreferencesStore(defaults: UserDefaults(suiteName: "sync-test-\(UUID())")!)
-        let link = MockWatchLink(deviceID: "test")
+        let suiteName = "sync-test-\(UUID())"
+        let preferences = await MainActor.run {
+            PreferencesStore(defaults: UserDefaults(suiteName: suiteName)!)
+        }
+        let link = await MainActor.run { MockWatchLink(deviceID: "test") }
 
         let coordinator = await MainActor.run {
             SyncCoordinator(
@@ -115,7 +132,6 @@ final class SyncCoordinatorTests: XCTestCase {
                 preferences: preferences
             )
         }
-        _ = coordinator
 
         // Local session revision 2, incoming revision 5 — remote wins.
         let id = UUID()
@@ -131,24 +147,27 @@ final class SyncCoordinatorTests: XCTestCase {
         )
 
         await coordinator.watchLink(link, didReceive: envelope)
-        // Give the async handler a chance to run.
-        try? await Task.sleep(nanoseconds: 100_000_000)
 
-        let fetched = try? await chatStore.fetchSession(id: id)
-        XCTAssertEqual(fetched??.title, "Remote")
+        let applied = await waitUntil {
+            guard let fetched = try? await chatStore.fetchSession(id: id) else { return false }
+            return fetched?.title == "Remote"
+        }
+        XCTAssertTrue(applied, "远端 revision 更高的会话应覆盖本地")
     }
 
     func testMessageDeduplicationById() async {
         let chatStore = InMemoryChatStore()
         let configStore = InMemoryConfigurationStore()
         let secrets = InMemorySecretStore()
-        let preferences = PreferencesStore(defaults: UserDefaults(suiteName: "sync-test-\(UUID())")!)
-        let link = MockWatchLink(deviceID: "test")
+        let suiteName = "sync-test-\(UUID())"
+        let preferences = await MainActor.run {
+            PreferencesStore(defaults: UserDefaults(suiteName: suiteName)!)
+        }
+        let link = await MainActor.run { MockWatchLink(deviceID: "test") }
 
         let coordinator = await MainActor.run {
             SyncCoordinator(link: link, chatStore: chatStore, configurationStore: configStore, secrets: secrets, preferences: preferences)
         }
-        _ = coordinator
 
         let sessionID = UUID()
         try? await chatStore.createSession(ChatSession(id: sessionID))
@@ -163,13 +182,18 @@ final class SyncCoordinatorTests: XCTestCase {
             payload: SyncPayload(messages: [message])
         )
         await coordinator.watchLink(link, didReceive: envelope)
-        try? await Task.sleep(nanoseconds: 100_000_000)
 
-        let messages = try? await chatStore.fetchMessages(sessionID: sessionID)
-        XCTAssertEqual(messages??.count, 1)
+        let deduplicated = await waitUntil {
+            let messages = (try? await chatStore.fetchMessages(sessionID: sessionID)) ?? []
+            return messages.count == 1
+        }
+        let messages = (try? await chatStore.fetchMessages(sessionID: sessionID)) ?? []
+        XCTAssertTrue(deduplicated, "重复消息不应产生副本")
+        XCTAssertEqual(messages.count, 1)
     }
 }
 
+@MainActor
 class MockWatchLink: WatchLinking {
     weak var delegate: WatchLinkDelegate?
     var state: WatchLinkState = .activated(reachable: true, counterpartInstalled: true)

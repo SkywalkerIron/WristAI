@@ -4,13 +4,18 @@
 <dict>
     <key>method</key>
     <string>app-store</string>
+    <key>destination</key>
+    <string>export</string>
     <key>signingStyle</key>
     <string>automatic</string>
+    <!-- 占位符：Codemagic 在导出前用 PlistBuddy 写入真实 TEAM_ID，
+         xcodebuild 自己不会展开这里的 $TEAM_ID。 -->
     <key>teamID</key>
     <string>$TEAM_ID</string>
     <key>uploadSymbols</key>
     <true/>
-    <key>compileBitcode</key>
+    <!-- 保留 Codemagic 注入的 CFBundleVersion，不让 Xcode 重新编号。 -->
+    <key>manageAppVersionAndBuildNumber</key>
     <false/>
 </dict>
 </plist>

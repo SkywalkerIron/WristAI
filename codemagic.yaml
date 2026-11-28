@@ -1,117 +1,199 @@
+# WristAI — Codemagic 流水线
+#
+# 所有工作流都只允许手动触发（events: []），推送代码不会自动消耗构建时长。
+#
+# 需要在 Codemagic 控制台配置的环境变量：
+#   TEAM_ID                Apple Developer Team ID（release 必填）
+#   APPSTORE_KEY_ID        App Store Connect API Key ID（仅在上传 TestFlight 时需要）
+#   APPSTORE_ISSUER_ID     App Store Connect Issuer ID（同上）
+#   APPSTORE_API_KEY_PATH  私钥 .p8 文件在构建机上的路径（同上）
+# 详见 Docs/SIGNING_GUIDE.md。
+
 workflows:
   validate:
-    name: "验证构建"
+    name: "验证构建（不签名）"
+    max_build_duration: 60
+    environment:
+      xcode: "16.4"
+      vars:
+        SCHEME: WristAI
+        SIMULATOR_NAME: iPhone 16
     triggering:
       events: []
       # 仅手动触发，不会自动构建
     scripts:
       - name: "安装 XcodeGen"
         script: |
+          set -euo pipefail
           brew install xcodegen
           xcodegen --version
       - name: "生成 Xcode 工程"
         script: |
-          cd $CM_BUILD_DIR
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
           xcodegen generate --project . --spec project.yml
+      - name: "检查 target / scheme"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodebuild -list -project WristAI.xcodeproj
       - name: "运行单元测试"
         script: |
-          cd $CM_BUILD_DIR
-          xcodegen generate --project . --spec project.yml
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # 打印可用模拟器，方便定位 "destination not found"
+          xcrun simctl list devices available | grep -F "$SIMULATOR_NAME" || true
+          mkdir -p build
+          rm -rf build/TestResults.xcresult
           xcodebuild test \
-            -scheme WristAI \
-            -destination "platform=iOS Simulator,name=iPhone 16" \
-            -parallel-testing-enabled NO
+            -project WristAI.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "platform=iOS Simulator,name=$SIMULATOR_NAME" \
+            -parallel-testing-enabled NO \
+            -resultBundlePath build/TestResults.xcresult
         # 手表 target 无法运行单元测试，仅编译验证
-      - name: "编译 iOS App"
+      - name: "编译 iOS App（模拟器，免签名）"
         script: |
-          cd $CM_BUILD_DIR
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
           xcodebuild build \
-            -scheme WristAI \
-            -destination "generic/platform=iOS" \
-            -configuration Release \
+            -project WristAI.xcodeproj \
+            -scheme "$SCHEME" \
+            -destination "generic/platform=iOS Simulator" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
             -quiet
-      - name: "编译 Watch App"
+      - name: "编译 Watch App（模拟器，免签名）"
         script: |
-          cd $CM_BUILD_DIR
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
           xcodebuild build \
+            -project WristAI.xcodeproj \
             -scheme WristAIWatch \
-            -destination "generic/platform=watchOS" \
-            -configuration Release \
+            -destination "generic/platform=watchOS Simulator" \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
             -quiet
-      - name: "检查工程一致性"
-        script: |
-          cd $CM_BUILD_DIR
-          echo "检查 target 和 scheme 是否匹配..."
-          xcodebuild -list
-          echo "检查完成"
+    artifacts:
+      - $CM_BUILD_DIR/build/TestResults.xcresult
 
   release:
-    name: "发布构建"
+    name: "发布构建（需要签名配置）"
+    max_build_duration: 90
+    environment:
+      xcode: "16.4"
+      vars:
+        SCHEME: WristAI
+      # 待填：在 Codemagic → 项目 → 代码签名 中配置分发证书与描述文件后，
+      # 取消下面 3 行注释（否则 archive 会因找不到签名身份而失败）。
+      # ios_signing:
+      #   distribution_type: app_store
+      #   bundle_identifier: com.wristai.app
     triggering:
       events: []
       # 仅手动触发，不会自动构建
-    environment:
-      # 签名配置 - 需要在 Codemagic 控制台填入
-      # CERTIFICATE_PASSWORD: $CERTIFICATE_PASSWORD
-      # PROVISIONING_PROFILE: $PROVISIONING_PROFILE
-      # TEAM_ID: $TEAM_ID
-      # APPSTORE_API_KEY: $APPSTORE_API_KEY
-      # APPSTORE_KEY_ID: $APPSTORE_KEY_ID
-      # APPSTORE_ISSUER_ID: $APPSTORE_ISSUER_ID
     scripts:
+      - name: "检查签名变量"
+        script: |
+          set -euo pipefail
+          if [ -z "${TEAM_ID:-}" ]; then
+            echo "缺少 TEAM_ID：请在 Codemagic → 环境变量 中配置（见 Docs/SIGNING_GUIDE.md）"
+            exit 1
+          fi
+          echo "TEAM_ID 已配置"
       - name: "安装 XcodeGen"
         script: |
+          set -euo pipefail
           brew install xcodegen
-      - name: "生成 Xcode 工程"
+          xcodegen --version
+      - name: "生成 Xcode 工程并写入构建号"
         script: |
-          cd $CM_BUILD_DIR
-          xcodegen generate --project . --spec project.yml
-      - name: "设置构建版本"
-        script: |
-          cd $CM_BUILD_DIR
-          sed -i '' "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$CM_BUILD_NUMBER\"/" project.yml
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # 用 python 而不是 sed：避免 macOS/BSD 与 GNU 的 -i 差异以及引号转义，
+          # 并且在没有匹配到 CURRENT_PROJECT_VERSION 时直接失败，而不是静默沿用 1。
+          python3 - <<'PY'
+          import os, pathlib, re
+          build = os.environ.get("CM_BUILD_NUMBER", "1")
+          path = pathlib.Path("project.yml")
+          text = path.read_text(encoding="utf-8")
+          new_text, count = re.subn(
+              r'(CURRENT_PROJECT_VERSION:\s*)"[^"]*"',
+              lambda m: f'{m.group(1)}"{build}"',
+              text,
+          )
+          if count == 0:
+              raise SystemExit("project.yml 中找不到 CURRENT_PROJECT_VERSION，拒绝继续")
+          path.write_text(new_text, encoding="utf-8")
+          print(f"CURRENT_PROJECT_VERSION -> {build}（{count} 处）")
+          PY
           xcodegen generate --project . --spec project.yml
       - name: "归档 iOS + Watch App"
         script: |
-          cd $CM_BUILD_DIR
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
           xcodebuild archive \
-            -scheme WristAI \
-            -archivePath $CM_BUILD_DIR/build/WristAI.xcarchive \
+            -project WristAI.xcodeproj \
+            -scheme "$SCHEME" \
+            -archivePath "$CM_BUILD_DIR/build/WristAI.xcarchive" \
             -destination "generic/platform=iOS" \
             -configuration Release \
             CODE_SIGN_STYLE=Automatic \
-            DEVELOPMENT_TEAM=$TEAM_ID \
-            PROVISIONING_PROFILE_SPECIFIER=$PROVISIONING_PROFILE
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            -allowProvisioningUpdates
       - name: "导出 IPA"
         script: |
-          cd $CM_BUILD_DIR
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          mkdir -p build
+          # xcodebuild 不会展开 plist 里的 $TEAM_ID，用 PlistBuddy 在副本上写入，
+          # 避免 sed 的引号/分隔符转义问题。
+          cp exportOptions.plist build/exportOptions.plist
+          /usr/libexec/PlistBuddy -c "Set :teamID ${TEAM_ID}" build/exportOptions.plist
           xcodebuild -exportArchive \
-            -archivePath $CM_BUILD_DIR/build/WristAI.xcarchive \
-            -exportPath $CM_BUILD_DIR/build \
-            -exportOptionsPlist $CM_BUILD_DIR/exportOptions.plist
+            -archivePath "$CM_BUILD_DIR/build/WristAI.xcarchive" \
+            -exportPath "$CM_BUILD_DIR/build" \
+            -exportOptionsPlist "$CM_BUILD_DIR/build/exportOptions.plist" \
+            -allowProvisioningUpdates
     artifacts:
       - $CM_BUILD_DIR/build/*.ipa
-      - $CM_BUILD_DIR/build/*.app.dSYM.zip
+      - $CM_BUILD_DIR/build/WristAI.xcarchive/dSYMs
+    # 待填：配置 App Store Connect 集成后取消注释即可自动上传 TestFlight。
+    # publishing:
+    #   app_store_connect:
+    #     api_key: $APPSTORE_API_KEY
+    #     key_id: $APPSTORE_KEY_ID
+    #     issuer_id: $APPSTORE_ISSUER_ID
 
-  watch-archive:
-    name: "手表单独归档"
+  watch-build:
+    name: "手表编译验证（不可单独分发）"
+    max_build_duration: 45
+    environment:
+      xcode: "16.4"
     triggering:
       events: []
       # 仅手动触发，不会自动构建
     scripts:
       - name: "安装 XcodeGen"
-        script: brew install xcodegen
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
       - name: "生成工程"
         script: |
-          cd $CM_BUILD_DIR
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
           xcodegen generate --project . --spec project.yml
-      - name: "归档 Watch App"
+      - name: "编译 Watch App"
         script: |
-          cd $CM_BUILD_DIR
-          xcodebuild archive \
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # 手表 App 必须随 iOS App 一起归档分发；这里只做编译验证，
+          # 因为 watch target 的 SKIP_INSTALL=YES，单独 archive 不会产出可分发包。
+          xcodebuild build \
+            -project WristAI.xcodeproj \
             -scheme WristAIWatch \
-            -archivePath $CM_BUILD_DIR/build/WristAIWatch.xcarchive \
             -destination "generic/platform=watchOS" \
             -configuration Release \
-            CODE_SIGN_STYLE=Automatic \
-            DEVELOPMENT_TEAM=$TEAM_ID
+            CODE_SIGNING_ALLOWED=NO \
+            -quiet

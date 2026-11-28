@@ -235,4 +235,49 @@ final class OpenAIClientTests: XCTestCase {
         XCTAssertEqual(result.modelCount, 0)
         XCTAssertNotNil(result.message)
     }
+
+    func testFetchModelsUsesNormalizedURLAndAuthHeader() async throws {
+        let json = #"{"data":[{"id":"m1"}]}"#.data(using: .utf8)!
+        let response = HTTPURLResponse(url: URL(string: "https://example.com/v1/models")!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let transport = MockTransport(data: (json, response))
+        let client = OpenAIClient(transport: transport)
+        // A pasted /v1 suffix must not turn into /v1/v1/models.
+        let provider = APIProvider(
+            name: "test",
+            baseURL: URL(string: "https://example.com/v1")!,
+            apiKeyReference: "test"
+        )
+
+        _ = try await client.fetchModels(provider: provider, apiKey: "test-key-1234567890")
+
+        let request = try XCTUnwrap(transport.recordedRequests.first)
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.url?.absoluteString, "https://example.com/v1/models")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer test-key-1234567890")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
+    }
+
+    func testMissingAPIKeyFailsBeforeHittingTransport() async {
+        let transport = MockTransport()
+        let client = OpenAIClient(transport: transport)
+        let provider = APIProvider(name: "test", baseURL: URL(string: "https://example.com")!, apiKeyReference: "test")
+        let request = ChatRequest(
+            provider: provider,
+            apiKey: "",
+            model: ModelIdentifier(providerID: provider.id, modelID: "gpt-4o-mini"),
+            messages: [ConversationMessage(role: .user, content: "Hi")],
+            parameters: .default,
+            stream: false
+        )
+
+        do {
+            _ = try await client.complete(request: request)
+            XCTFail("Expected missingAPIKey")
+        } catch let error as APIError {
+            XCTAssertEqual(error, .missingAPIKey)
+        } catch {
+            XCTFail("Expected APIError, got \(error)")
+        }
+        XCTAssertTrue(transport.recordedRequests.isEmpty, "缺少 API Key 时不应发出请求")
+    }
 }

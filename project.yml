@@ -8,11 +8,12 @@ targets:
     type: application
     platform: iOS
     deploymentTarget: "18.0"
+    # `sources` already pulls in iOS/Resources (asset catalogs are added to the
+    # resources phase automatically), so there is no separate `resources:` entry
+    # — duplicating it makes Xcode emit "multiple commands produce" errors.
     sources:
       - path: iOS
       - path: Shared
-    resources:
-      - path: iOS/Resources
     info:
       path: iOS/Info.plist
       properties:
@@ -20,15 +21,26 @@ targets:
         CFBundleIdentifier: com.wristai.app
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
+        LSRequiresIPhoneOS: true
         NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
         NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
+        WKAppBundleIdentifier: com.wristai.app.watchkitapp
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UIRequiresFullScreen: true
         UILaunchScreen:
           UIColorName: AccentColor
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: false
     entitlements:
       path: iOS/WristAI.entitlements
-      properties:
-        com.apple.developer.watchkit: true
+      properties: {}
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app
@@ -40,11 +52,20 @@ targets:
         WATCHOS_DEPLOYMENT_TARGET: "11.0"
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
-        ENABLE_TESTING: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         GENERATE_INFOPLIST_FILE: NO
+      configs:
+        Debug:
+          # Testability is a Debug-only concern; shipping it in Release only
+          # bloats the binary. (`ENABLE_TESTING` is not a real build setting.)
+          ENABLE_TESTABILITY: YES
     dependencies:
+      # The watch app is embedded into the iOS app (Watch/ folder) and the
+      # complication extension is embedded into the watch app only — never
+      # directly into the iOS app.
       - target: WristAIWatch
-      - target: WristAIWatchComplication
+        embed: true
 
   WristAIWatch:
     type: application
@@ -53,8 +74,6 @@ targets:
     sources:
       - path: WatchOS
       - path: Shared
-    resources:
-      - path: WatchOS/Resources
     info:
       path: WatchOS/Info.plist
       properties:
@@ -64,8 +83,21 @@ targets:
         CFBundleShortVersionString: "1.0"
         NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
         NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
+        # `WKApplication` marks this bundle as a watchOS app (not an extension);
+        # `WKCompanionAppBundleIdentifier` points at the iOS app.
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.wristai.app
         WKRunsIndependentlyOfCompanionApp: true
-        WKWatchOnly: false
+        # `wristai://new-chat` / `wristai://dictation` are opened by the
+        # complication's `widgetURL` and handled by `WatchHomeView.onOpenURL`.
+        CFBundleURLTypes:
+          - CFBundleURLName: com.wristai.app.watchkitapp
+            CFBundleURLSchemes:
+              - wristai
+        # Same ATS relaxation as the phone: the watch performs its own requests
+        # against user supplied base URLs, including loopback during testing.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.watchkitapp
@@ -74,11 +106,15 @@ targets:
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         TARGETED_DEVICE_FAMILY: "4"
         WATCHOS_DEPLOYMENT_TARGET: "11.0"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
     dependencies:
       - target: WristAIWatchComplication
+        embed: true
 
   WristAIWatchComplication:
     type: app-extension
@@ -95,9 +131,7 @@ targets:
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         NSExtension:
-          NSExtensionAttributes:
-            NSExtensionPointIdentifier: com.apple.watchkit.extension.widget
-            NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).WatchComplication"
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.watchkitapp.watchcomplication
@@ -109,6 +143,7 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: NO
+        SKIP_INSTALL: YES
 
   WristAITests:
     type: bundle.unit-test
@@ -135,19 +170,23 @@ targets:
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: NO
-    dependencies:
-      - target: WristAI
+    # The test target compiles Shared directly, so it is a logic test bundle
+    # and does not need the app as TEST_HOST (which would duplicate symbols).
 
 schemes:
   WristAI:
     build:
       targets:
+        # The watch app and the complication are target dependencies of the app,
+        # so they build automatically; listing them here would make
+        # `xcodebuild test -destination "iOS Simulator"` build watchOS targets
+        # for no reason.
         WristAI: all
-        WristAIWatch: all
-        WristAIWatchComplication: all
     test:
+      config: Debug
+      gatherCoverageData: true
       targets:
-        WristAITests
+        - WristAITests
     run:
       config: Debug
       device: "iPhone 16"
