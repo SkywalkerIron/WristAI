@@ -461,7 +461,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         for payload in keys {
             // Only the canonical provider-key namespace is writable; never let
             // a peer choose an arbitrary Keychain account name.
-            guard payload.reference.hasPrefix(SecretStoreKeys.apiKeyPrefix) else {
+            guard payload.reference == SecretStoreKeys.apiKeyReference(for: payload.providerID) else {
                 failure = failure ?? "忽略了非法的密钥引用：\(payload.reference)"
                 logger.error("rejected API key payload with foreign reference")
                 continue

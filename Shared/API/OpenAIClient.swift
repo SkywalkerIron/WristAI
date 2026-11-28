@@ -262,7 +262,7 @@ public struct OpenAIClient: AIChatProviding {
     ) throws -> URLRequest {
         guard !apiKey.isEmpty else { throw APIError.missingAPIKey }
         let normalizer = BaseURLNormalizer(url: provider.baseURL)
-        var request = URLRequest(url: normalizer.endpoint(for: endpoint))
+        var request = URLRequest(url: try normalizer.endpointURL(for: endpoint))
         request.httpMethod = body == nil ? "GET" : "POST"
         // A timeout of 0 (or a negative value typed into the editor) makes
         // every request fail instantly; clamp it to something usable.

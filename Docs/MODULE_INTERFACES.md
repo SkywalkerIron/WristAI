@@ -213,7 +213,7 @@ public protocol AIChatProviding: Sendable {
 
 ### SpeechSynthesizing
 ```swift
-public protocol SpeechSynthesizing: AnyObject {
+public protocol SpeechSynthesizing: AnyObject, Sendable {
     var delegate: SpeechSynthesizerDelegate? { get set }
     var isSpeaking: Bool { get }
     var isPaused: Bool { get }
@@ -241,6 +241,7 @@ public protocol SpeechRecognizing: AnyObject {
 
 ### WatchLinking
 ```swift
+@MainActor
 public protocol WatchLinking: AnyObject {
     var delegate: WatchLinkDelegate? { get set }
     var state: WatchLinkState { get }
@@ -249,6 +250,39 @@ public protocol WatchLinking: AnyObject {
     func send(_ envelope: SyncEnvelope)
     func sendInteractive(_ envelope: SyncEnvelope) async throws -> SyncEnvelope
     func cancelPendingMessages()
+}
+```
+
+### 实现适配器与工具
+
+```swift
+/// OpenAI 兼容实现通过 extension 满足 AIChatProviding 与 ProviderAdapter。
+public protocol ProviderAdapter: AIChatProviding {
+    var name: String { get }
+}
+extension OpenAIClient: ProviderAdapter {
+    public var name: String { "openai-compatible" }
+}
+
+/// 稳定 per-install 设备标识；iOS 18 / watchOS 11 的 current 属性是
+/// MainActor 隔离的，因此整个类型标 @MainActor。
+@MainActor
+public enum DeviceID {
+    public static var current: String { get }
+}
+
+/// 共享 JSON 编解码：日期用带小数秒的 ISO-8601，解码兼容旧秒级字符串。
+public enum AppJSON {
+    public static var encoder: JSONEncoder { get }
+    public static var decoder: JSONDecoder { get }
+    public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T
+}
+
+/// WatchConnectivity payload 的 plist/JSON 编解码与分块。
+public enum SyncCodec {
+    public static func applicationContext(for envelope: SyncEnvelope) throws -> [String: Any]
+    public static func messageDictionary(for envelope: SyncEnvelope) throws -> [String: Any]
+    public static func decode(_ data: Data) throws -> SyncEnvelope
 }
 ```
 
