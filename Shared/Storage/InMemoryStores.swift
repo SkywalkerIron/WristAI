@@ -4,6 +4,10 @@ import Foundation
 public actor InMemoryChatStore: ChatStore {
     private var sessions: [UUID: ChatSession] = [:]
     private var messages: [UUID: ChatMessage] = [:]
+    /// Mirrors `ChatMessageRecord.updatedAt`: the domain model has no such
+    /// field, but incremental sync must report streamed messages that were
+    /// created before `date` and edited after it.
+    private var messageUpdatedAt: [UUID: Date] = [:]
     private var deletedSessionIDs: Set<UUID> = []
 
     public init() {}
@@ -19,7 +23,11 @@ public actor InMemoryChatStore: ChatStore {
     public func deleteSession(id: UUID) async throws {
         sessions[id] = nil
         deletedSessionIDs.insert(id)
-        messages = messages.filter { $0.value.sessionID != id }
+        let removed = messages.filter { $0.value.sessionID == id }.map(\.key)
+        for messageID in removed {
+            messages[messageID] = nil
+            messageUpdatedAt[messageID] = nil
+        }
     }
 
     public func fetchSessions() async throws -> [ChatSession] {
@@ -31,7 +39,14 @@ public actor InMemoryChatStore: ChatStore {
     }
 
     public func appendMessage(_ message: ChatMessage) async throws {
+        if messages[message.id] != nil {
+            // Re-appending an existing id is an update, not a new message.
+            messages[message.id] = message
+            messageUpdatedAt[message.id] = Date()
+            return
+        }
         messages[message.id] = message
+        messageUpdatedAt[message.id] = message.createdAt
         if var session = sessions[message.sessionID] {
             session.messageCount += 1
             session.lastMessagePreview = message.preview
@@ -43,10 +58,18 @@ public actor InMemoryChatStore: ChatStore {
 
     public func updateMessage(_ message: ChatMessage) async throws {
         messages[message.id] = message
+        messageUpdatedAt[message.id] = Date()
+        if !message.isStreaming, message.role == .assistant, !message.preview.isEmpty,
+           var session = sessions[message.sessionID] {
+            session.lastMessagePreview = message.preview
+            session.updatedAt = Date()
+            sessions[message.sessionID] = session
+        }
     }
 
     public func deleteMessage(id: UUID) async throws {
         guard let message = messages.removeValue(forKey: id) else { return }
+        messageUpdatedAt[id] = nil
         if var session = sessions[message.sessionID] {
             session.messageCount = max(0, session.messageCount - 1)
             sessions[message.sessionID] = session
@@ -64,17 +87,25 @@ public actor InMemoryChatStore: ChatStore {
     public func deleteAll() async throws {
         sessions.removeAll()
         messages.removeAll()
+        messageUpdatedAt.removeAll()
+        deletedSessionIDs.removeAll()
     }
 
     public func replaceAll(sessions newSessions: [ChatSession], messages newMessages: [ChatMessage]) async throws {
-        sessions = Dictionary(uniqueKeysWithValues: newSessions.map { ($0.id, $0) })
-        messages = Dictionary(uniqueKeysWithValues: newMessages.map { ($0.id, $0) })
+        // `uniqueKeysWithValues` traps on a duplicate id — a duplicated sync
+        // payload must not crash the app.
+        sessions = Dictionary(newSessions.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        messages = Dictionary(newMessages.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        messageUpdatedAt = Dictionary(
+            newMessages.map { ($0.id, $0.createdAt) },
+            uniquingKeysWith: { first, _ in first }
+        )
         deletedSessionIDs.removeAll()
     }
 
     public func changes(since date: Date) async throws -> (sessions: [ChatSession], messages: [ChatMessage]) {
         let changedSessions = sessions.values.filter { $0.updatedAt > date }
-        let changedMessages = messages.values.filter { $0.createdAt > date }
+        let changedMessages = messages.values.filter { (messageUpdatedAt[$0.id] ?? $0.createdAt) > date }
         return (Array(changedSessions), Array(changedMessages))
     }
 }
@@ -146,9 +177,11 @@ public actor InMemoryConfigurationStore: ConfigurationStore {
         models newModels: [AIModel],
         assistants newAssistants: [AssistantProfile]
     ) async throws {
-        providers = Dictionary(uniqueKeysWithValues: newProviders.map { ($0.id, $0) })
-        models = Dictionary(uniqueKeysWithValues: newModels.map { ($0.id.key, $0) })
-        assistants = Dictionary(uniqueKeysWithValues: newAssistants.map { ($0.id, $0) })
+        // Duplicated ids in a sync payload used to trap inside
+        // `Dictionary(uniqueKeysWithValues:)`.
+        providers = Dictionary(newProviders.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        models = Dictionary(newModels.map { ($0.id.key, $0) }, uniquingKeysWith: { _, new in new })
+        assistants = Dictionary(newAssistants.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
     }
 
     public func deleteAll() async throws {

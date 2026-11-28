@@ -17,8 +17,9 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func updateSession(_ session: ChatSession) async throws {
         try await executor.perform { context in
-            let record = try Self.sessionRecord(session.id, in: context)
-            record.apply(session)
+            if let record = try Self.sessionRecord(session.id, in: context) {
+                record.apply(session)
+            }
         }
     }
 
@@ -46,12 +47,23 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func fetchSession(id: UUID) async throws -> ChatSession? {
         try await executor.perform { context in
-            try Self.sessionRecord(id, in: context)?.domain
+            // Soft deleted rows stay in the store for sync tombstones; they
+            // must not resurface through a direct lookup either.
+            guard let record = try Self.sessionRecord(id, in: context), record.deletedAt == nil else {
+                return nil
+            }
+            return record.domain
         }
     }
 
     public func appendMessage(_ message: ChatMessage) async throws {
         try await executor.perform { context in
+            // Re-appending the same id (retry, sync replay) must not insert a
+            // second row nor bump `messageCount` twice.
+            if let existing = try Self.messageRecord(message.id, in: context) {
+                existing.apply(message)
+                return
+            }
             context.insert(ChatMessageRecord(message))
             if let session = try Self.sessionRecord(message.sessionID, in: context) {
                 session.messageCount += 1
@@ -64,9 +76,13 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func updateMessage(_ message: ChatMessage) async throws {
         try await executor.perform { context in
-            let record = try Self.messageRecord(message.id, in: context)
-            record.apply(message)
+            if let record = try Self.messageRecord(message.id, in: context) {
+                record.apply(message)
+            }
+            // Only a finished assistant answer becomes the session preview: a
+            // failed/empty one would otherwise blank the list subtitle.
             if !message.isStreaming, message.role == .assistant,
+               !message.preview.isEmpty,
                let session = try Self.sessionRecord(message.sessionID, in: context) {
                 session.lastMessagePreview = message.preview
                 session.updatedAt = Date()
@@ -111,17 +127,31 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func replaceAll(sessions: [ChatSession], messages: [ChatMessage]) async throws {
         try await executor.perform { context in
-            for record in try context.fetch(FetchDescriptor<ChatMessageRecord>()) {
+            let sessionIDs = Set(sessions.map(\.id))
+            let messageIDs = Set(messages.map(\.id))
+            for record in try context.fetch(FetchDescriptor<ChatSessionRecord>()) where !sessionIDs.contains(record.id) {
                 context.delete(record)
             }
-            for record in try context.fetch(FetchDescriptor<ChatSessionRecord>()) {
+            for record in try context.fetch(FetchDescriptor<ChatMessageRecord>())
+            where !messageIDs.contains(record.id) || (!sessions.isEmpty && !sessionIDs.contains(record.sessionID)) {
+                // Orphans whose session no longer exists would otherwise stay
+                // in the store forever and leak into exports. Only applied when
+                // the caller sent a full session list.
                 context.delete(record)
             }
             for session in sessions {
-                context.insert(ChatSessionRecord(session))
+                if let record = try Self.sessionRecord(session.id, in: context) {
+                    record.apply(session)
+                } else {
+                    context.insert(ChatSessionRecord(session))
+                }
             }
             for message in messages {
-                context.insert(ChatMessageRecord(message))
+                if let record = try Self.messageRecord(message.id, in: context) {
+                    record.apply(message)
+                } else {
+                    context.insert(ChatMessageRecord(message))
+                }
             }
         }
     }

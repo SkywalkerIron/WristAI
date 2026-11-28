@@ -4,10 +4,13 @@ import Security
 /// Concrete `SecretStore` backed by the device Keychain.
 ///
 /// iPhone and Apple Watch each have their own Keychain; nothing here assumes
-/// the entries are shared. Items are `kSecAttrAccessibleAfterFirstUnlock` so a
-/// watch can speak a reply shortly after being unlocked.
+/// the entries are shared. Items are `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`:
+/// a watch can speak a reply shortly after being unlocked, but the key is not
+/// carried to a restored backup on another device.
 public final class KeychainStore: SecretStore {
-    public static func keychainServiceName() -> String { SecretStoreKeys.service }
+    /// Kept in one place so an update can never downgrade an existing item's
+    /// protection class.
+    private static var accessibility: CFString { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
 
     private let service: String
 
@@ -17,28 +20,43 @@ public final class KeychainStore: SecretStore {
 
     public func set(_ value: String, for key: String) throws {
         let data = Data(value.utf8)
-        try remove(key)
+        let query = Self.baseQuery(service: service, key: key)
         let attributes: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            kSecAttrAccessible as String: Self.accessibility
         ]
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw KeychainError.unhandled(status)
+
+        // Update in place instead of delete-then-add: the old implementation
+        // left a window where a crash (or a failed add) lost the key entirely.
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        switch updateStatus {
+        case errSecSuccess:
+            return
+        case errSecItemNotFound:
+            var addAttributes = query
+            addAttributes[kSecValueData as String] = data
+            addAttributes[kSecAttrAccessible as String] = Self.accessibility
+            let addStatus = SecItemAdd(addAttributes as CFDictionary, nil)
+            if addStatus == errSecDuplicateItem {
+                // Lost a race with another writer: fall back to an update.
+                let retryStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+                guard retryStatus == errSecSuccess else {
+                    throw KeychainError.unhandled(retryStatus)
+                }
+                return
+            }
+            guard addStatus == errSecSuccess else {
+                throw KeychainError.unhandled(addStatus)
+            }
+        default:
+            throw KeychainError.unhandled(updateStatus)
         }
     }
 
     public func get(_ key: String) throws -> String? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne
-        ]
+        var query = Self.baseQuery(service: service, key: key)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         switch status {
@@ -48,17 +66,14 @@ public final class KeychainStore: SecretStore {
         case errSecItemNotFound:
             return nil
         default:
+            // A locked device or a missing entitlement is not "no key"; the
+            // caller has to be able to tell those apart.
             throw KeychainError.unhandled(status)
         }
     }
 
     public func remove(_ key: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key
-        ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(Self.baseQuery(service: service, key: key) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unhandled(status)
         }
@@ -71,12 +86,9 @@ public final class KeychainStore: SecretStore {
     }
 
     public func allKeys() throws -> [String] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll
-        ]
+        var query = Self.baseQuery(service: service, key: nil)
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitAll
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         switch status {
@@ -89,14 +101,29 @@ public final class KeychainStore: SecretStore {
             throw KeychainError.unhandled(status)
         }
     }
+
+    private static func baseQuery(service: String, key: String?) -> [String: Any] {
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service
+        ]
+        if let key {
+            query[kSecAttrAccount as String] = key
+        }
+        return query
+    }
 }
 
-public enum KeychainError: Error, Equatable {
+public enum KeychainError: Error, Equatable, LocalizedError {
     case unhandled(OSStatus)
 
     public var errorDescription: String? {
         switch self {
         case .unhandled(let status):
+            let detail = SecCopyErrorMessageString(status, nil) as String?
+            if let detail {
+                return "Keychain 操作失败（code \(status)：\(detail)）"
+            }
             return "Keychain 操作失败（code \(status)）"
         }
     }
@@ -104,8 +131,6 @@ public enum KeychainError: Error, Equatable {
 
 /// In-memory `SecretStore` used by unit tests and SwiftUI previews.
 public final class InMemorySecretStore: SecretStore, @unchecked Sendable {
-    public static func keychainServiceName() -> String { "inmemory" }
-
     private let lock = NSLock()
     private var storage: [String: String] = [:]
 

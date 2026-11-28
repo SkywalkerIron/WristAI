@@ -13,13 +13,24 @@ public actor SwiftDataExecutor {
     }
 
     /// Runs `work` on the executor's context and saves if anything changed.
-    public func perform<T>(_ work: (ModelContext) throws -> T) throws -> T {
+    ///
+    /// The context is reused for the whole lifetime of the executor, so a
+    /// failed unit of work *must* be rolled back: otherwise its pending
+    /// inserts/deletes stay registered in the context and get committed by the
+    /// next successful `save()` — a delete that "failed" would silently take
+    /// effect one transaction later.
+    public func perform<T: Sendable>(_ work: @Sendable (ModelContext) throws -> T) throws -> T {
         let context = context()
-        let result = try work(context)
-        if context.hasChanges {
-            try context.save()
+        do {
+            let result = try work(context)
+            if context.hasChanges {
+                try context.save()
+            }
+            return result
+        } catch {
+            context.rollback()
+            throw error
         }
-        return result
     }
 
     private func context() -> ModelContext {

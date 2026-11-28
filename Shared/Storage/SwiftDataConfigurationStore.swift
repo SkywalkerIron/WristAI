@@ -92,13 +92,7 @@ public final class SwiftDataConfigurationStore: ConfigurationStore {
     public func fetchAssistants() async throws -> [AssistantProfile] {
         try await executor.perform { context in
             let descriptor = FetchDescriptor<AssistantRecord>(sortBy: [SortDescriptor(\.sortOrder)])
-            let records = try context.fetch(descriptor)
-            if records.isEmpty {
-                let builtIn = AssistantRecord(AssistantProfile.builtInDefault)
-                context.insert(builtIn)
-                return [builtIn.domain]
-            }
-            return records.map(\.domain)
+            return try context.fetch(descriptor).map(\.domain)
         }
     }
 
@@ -139,12 +133,45 @@ public final class SwiftDataConfigurationStore: ConfigurationStore {
         assistants: [AssistantProfile]
     ) async throws {
         try await executor.perform { context in
-            for record in try context.fetch(FetchDescriptor<ProviderRecord>()) { context.delete(record) }
-            for record in try context.fetch(FetchDescriptor<ModelRecord>()) { context.delete(record) }
-            for record in try context.fetch(FetchDescriptor<AssistantRecord>()) { context.delete(record) }
-            for provider in providers { context.insert(ProviderRecord(provider)) }
-            for model in models { context.insert(ModelRecord(model)) }
-            for assistant in assistants { context.insert(AssistantRecord(assistant)) }
+            let providerIDs = Set(providers.map(\.id))
+            let modelKeys = Set(models.map(\.id.key))
+            let assistantIDs = Set(assistants.map(\.id))
+            for record in try context.fetch(FetchDescriptor<ProviderRecord>()) where !providerIDs.contains(record.id) {
+                context.delete(record)
+            }
+            for record in try context.fetch(FetchDescriptor<ModelRecord>()) where !modelKeys.contains(record.key) {
+                context.delete(record)
+            }
+            for record in try context.fetch(FetchDescriptor<AssistantRecord>()) where !assistantIDs.contains(record.id) {
+                context.delete(record)
+            }
+            for provider in providers {
+                if let existing = try Self.providerRecord(provider.id, in: context) {
+                    existing.apply(provider)
+                } else {
+                    context.insert(ProviderRecord(provider))
+                }
+            }
+            for model in models {
+                let key = model.id.key
+                var descriptor = FetchDescriptor<ModelRecord>(predicate: #Predicate { $0.key == key })
+                descriptor.fetchLimit = 1
+                if let existing = try context.fetch(descriptor).first {
+                    existing.apply(model)
+                } else {
+                    context.insert(ModelRecord(model))
+                }
+            }
+            for assistant in assistants {
+                let id = assistant.id
+                var descriptor = FetchDescriptor<AssistantRecord>(predicate: #Predicate { $0.id == id })
+                descriptor.fetchLimit = 1
+                if let existing = try context.fetch(descriptor).first {
+                    existing.apply(assistant)
+                } else {
+                    context.insert(AssistantRecord(assistant))
+                }
+            }
         }
     }
 

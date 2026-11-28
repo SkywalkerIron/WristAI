@@ -67,12 +67,17 @@ public struct SSEParser: Sendable {
     private var doneSeen = false
 
     /// Feeds one line. Returns the event to dispatch, if the line completed one.
-    public mutating func feed(line: String) -> ServerSentEvent? {
+    public mutating func feed(line rawLine: String) -> ServerSentEvent? {
+        // A stray BOM is only an encoding artefact: strip it and keep parsing
+        // the line, otherwise the first event of the stream is lost.
+        var line = rawLine
+        if line.hasPrefix("\u{FEFF}") {
+            line.removeFirst()
+        }
         if line.isEmpty {
             return dispatch()
         }
         if line.hasPrefix(":") { return nil } // comment / keep-alive
-        if line.hasPrefix("\u{FEFF}") { return nil } // stray BOM
 
         let (field, value, hadSpace) = Self.split(line: line)
         switch field {

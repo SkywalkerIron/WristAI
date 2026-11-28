@@ -26,8 +26,7 @@ public struct OpenAIClient: AIChatProviding {
             body: nil,
             acceptsEventStream: false
         )
-        let (data, response) = try await transport.data(for: request)
-        try Self.ensureSuccess(response, data: data)
+        let (data, _) = try await Self.fetchData(request, transport: transport)
 
         let decoded: ModelsResponseDTO
         do {
@@ -35,14 +34,18 @@ public struct OpenAIClient: AIChatProviding {
         } catch {
             throw APIError.decodingFailed("models 响应不是预期的 JSON 结构")
         }
-        return (decoded.data ?? []).map { dto in
-            AIModel(
-                id: ModelIdentifier(providerID: provider.id, modelID: dto.id),
-                displayName: dto.id,
-                contextWindow: dto.contextWindow,
-                capabilities: dto.capabilities ?? []
-            )
-        }
+        return (decoded.data ?? [])
+            // Embedding / speech / image / moderation models cannot answer a
+            // chat completion; listing them only makes the picker unusable.
+            .filter { Self.isChatModel($0.id) }
+            .map { dto in
+                AIModel(
+                    id: ModelIdentifier(providerID: provider.id, modelID: dto.id),
+                    displayName: dto.id,
+                    contextWindow: dto.contextWindow,
+                    capabilities: dto.capabilities ?? []
+                )
+            }
     }
 
     // MARK: - Chat
@@ -56,8 +59,9 @@ public struct OpenAIClient: AIChatProviding {
             body: try JSONEncoder().encode(dto),
             acceptsEventStream: false
         )
-        let (data, response) = try await transport.data(for: urlRequest)
-        try Self.ensureSuccess(response, data: data)
+        // Chat requests are deliberately not retried: a duplicate completion
+        // would double-bill and could answer twice.
+        let (data, _) = try await Self.fetchData(urlRequest, transport: transport, attempts: 1)
 
         let chunk: ChatChunkDTO
         do {
@@ -102,7 +106,6 @@ public struct OpenAIClient: AIChatProviding {
                     var lineDecoder = SSELineDecoder()
                     var parser = SSEParser()
                     var pending: [UInt8] = []
-                    var decodedChunks = 0
                     var sawText = false
                     var lastFinishReason: String?
                     var finished = false
@@ -125,7 +128,6 @@ public struct OpenAIClient: AIChatProviding {
                         if let error = chunk.error {
                             throw Self.mapBodyError(error)
                         }
-                        decodedChunks += 1
                         if let total = chunk.usage?.totalTokens {
                             continuation.yield(.usage(totalTokens: total))
                         }
@@ -168,9 +170,15 @@ public struct OpenAIClient: AIChatProviding {
                     }
 
                     if !finished {
-                        // Flush an event that was not newline terminated.
-                        lineDecoder.feed(pending)
-                        if let trailing = lineDecoder.flush(), let event = parser.feed(line: trailing) {
+                        // `feed` may already have complete lines buffered from
+                        // the last read; they must not be dropped at EOF.
+                        for line in lineDecoder.feed(pending) {
+                            if let event = parser.feed(line: line), try handle(event) {
+                                finished = true
+                                break
+                            }
+                        }
+                        if !finished, let trailing = lineDecoder.flush(), let event = parser.feed(line: trailing) {
                             finished = try handle(event)
                         }
                         if !finished, let event = parser.flush() {
@@ -179,11 +187,13 @@ public struct OpenAIClient: AIChatProviding {
                     }
 
                     if !finished {
-                        if sawText || decodedChunks > 0 {
-                            continuation.yield(.finished(finishReason: lastFinishReason))
-                        } else {
+                        // Only [DONE] or a finish_reason proves the answer is
+                        // complete. A role-only frame or a dropped connection
+                        // is an interruption, not a successful empty answer.
+                        guard sawText, lastFinishReason != nil else {
                             throw APIError.streamInterrupted
                         }
+                        continuation.yield(.finished(finishReason: lastFinishReason))
                     }
                     continuation.finish()
                 } catch is CancellationError {
@@ -213,7 +223,13 @@ public struct OpenAIClient: AIChatProviding {
             acceptsEventStream: false,
             timeoutOverride: min(provider.timeoutSeconds, 15)
         )
-        let (data, response) = try await transport.data(for: request)
+        let (data, response) = try await Self.fetchData(
+            request,
+            transport: transport,
+            // A 404/405 here means "reachable, but no /models": a valid
+            // OpenAI compatible service that needs manual model IDs.
+            accepting: [404, 405]
+        )
         let latency = Int(Date().timeIntervalSince(started) * 1000)
 
         if response.statusCode == 404 || response.statusCode == 405 {
@@ -248,10 +264,19 @@ public struct OpenAIClient: AIChatProviding {
         let normalizer = BaseURLNormalizer(url: provider.baseURL)
         var request = URLRequest(url: normalizer.endpoint(for: endpoint))
         request.httpMethod = body == nil ? "GET" : "POST"
-        request.timeoutInterval = timeoutOverride ?? provider.timeoutSeconds
+        // A timeout of 0 (or a negative value typed into the editor) makes
+        // every request fail instantly; clamp it to something usable.
+        let configuredTimeout = timeoutOverride ?? provider.timeoutSeconds
+        request.timeoutInterval = min(max(configuredTimeout, 5), 600)
+        // /models must never be served from the HTTP cache.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(acceptsEventStream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if acceptsEventStream {
+            // Some proxies buffer an event stream unless told otherwise.
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        }
         for (name, value) in provider.customHeaders {
             let lowered = name.lowercased()
             // The client owns these two headers; user headers cannot override them.
@@ -267,6 +292,13 @@ public struct OpenAIClient: AIChatProviding {
     private static func buildBody(for request: ChatRequest, stream: Bool) throws -> ChatCompletionRequestDTO {
         let parameters = request.parameters.merged(over: request.provider.defaultParameters)
         var extra = parameters.extraBody
+        // Vendor extensions may not overwrite protocol-owned fields.
+        let reserved: Set<String> = [
+            "model", "messages", "stream", "stream_options", "temperature",
+            "top_p", "max_tokens", "max_completion_tokens", "presence_penalty",
+            "frequency_penalty", "seed", "stop", "reasoning_effort"
+        ]
+        extra = extra.filter { !reserved.contains($0.key) }
         if let enableThinking = parameters.enableThinking {
             extra["enable_thinking"] = .bool(enableThinking)
         }
@@ -293,29 +325,85 @@ public struct OpenAIClient: AIChatProviding {
         }
     }
 
+    /// `GET /models` and the connectivity probe are idempotent, so a transient
+    /// 429/5xx/timeout is retried with a short backoff. `accepting` lists
+    /// statuses the caller handles itself (they are returned, never retried).
+    private static func fetchData(
+        _ request: URLRequest,
+        transport: any HTTPTransport,
+        attempts: Int = 3,
+        accepting acceptedStatuses: Set<Int> = []
+    ) async throws -> (Data, HTTPURLResponse) {
+        var lastError: APIError = .invalidResponse
+        for attempt in 0..<max(attempts, 1) {
+            do {
+                let (data, response) = try await transport.data(for: request)
+                if acceptedStatuses.contains(response.statusCode) {
+                    return (data, response)
+                }
+                try ensureSuccess(response, data: data)
+                return (data, response)
+            } catch {
+                let mapped = APIError.from(error)
+                lastError = mapped
+                guard mapped.isRetryable, attempt < attempts - 1 else { throw mapped }
+                // Cancellation must not be swallowed by the backoff sleep.
+                do {
+                    try await Task.sleep(for: .milliseconds(300 * (attempt + 1)))
+                } catch {
+                    throw APIError.cancelled
+                }
+            }
+        }
+        throw lastError
+    }
+
+    /// Models that cannot serve `chat/completions` are filtered out of the
+    /// picker. Matching is on the model id, which is all `/models` gives us.
+    private static func isChatModel(_ modelID: String) -> Bool {
+        let lowered = modelID.lowercased()
+        let nonChatMarkers = [
+            "embedding", "embed", "whisper", "tts", "dall-e", "moderation", "rerank",
+            "text-similarity", "text-search", "code-search", "image-generation"
+        ]
+        return !nonChatMarkers.contains(where: { lowered.contains($0) })
+    }
+
     private static func mapBodyError(_ error: APIErrorDTO) -> APIError {
         let text = [error.message, error.type, error.code].compactMap { $0 }.joined(separator: " · ")
-        if let code = error.code {
-            switch code.lowercased() {
-            case "invalid_api_key", "invalid_api_key_error":
-                return .unauthorized
-            case "insufficient_quota", "insufficient_user_quota":
-                return .insufficientQuota
-            case "model_not_found":
-                return .modelNotFound(error.message ?? "unknown")
-            default:
-                break
-            }
+        // Some servers put the machine readable reason in `type` instead of
+        // `code`; both are checked.
+        let key = (error.code ?? error.type)?.lowercased() ?? ""
+        switch key {
+        case "invalid_api_key", "invalid_api_key_error", "authentication_error":
+            return .unauthorized
+        case "insufficient_quota", "insufficient_user_quota", "billing_hard_limit_reached":
+            return .insufficientQuota
+        case "model_not_found", "model_not_available", "model_decommissioned":
+            return .modelNotFound(error.message ?? "unknown")
+        case "context_length_exceeded", "string_above_max_length", "max_tokens_exceeded":
+            return .payloadTooLarge
+        case "rate_limit_exceeded", "too_many_requests", "overloaded_error":
+            return .rateLimited
+        case "server_error", "internal_error", "api_error":
+            return .http(status: 500, message: error.message)
+        default:
+            break
         }
         if let message = error.message {
             let lowered = message.lowercased()
             if lowered.contains("invalid api key") || lowered.contains("incorrect api key") {
                 return .unauthorized
             }
+            if lowered.contains("context length") || lowered.contains("maximum context")
+                || lowered.contains("too many tokens") || lowered.contains("prompt is too long") {
+                return .payloadTooLarge
+            }
             if lowered.contains("quota") || lowered.contains("余额") || lowered.contains("insufficient") {
                 return .insufficientQuota
             }
-            if lowered.contains("rate limit") || lowered.contains("too many requests") {
+            if lowered.contains("rate limit") || lowered.contains("too many requests")
+                || lowered.contains("overloaded") {
                 return .rateLimited
             }
         }

@@ -13,20 +13,58 @@ public struct ModelsResponseDTO: Decodable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
-        if var container = try? decoder.unkeyedContainer() {
-            var items: [ModelDTO] = []
-            while !container.isAtEnd {
-                if let item = try? container.decode(ModelDTO.self) {
-                    items.append(item)
-                }
-            }
-            self.data = items
+        // Some compatible servers return a bare array instead of `{"data": [...]}`.
+        if let container = try? decoder.unkeyedContainer() {
+            self.data = Self.decodeLossy(container)
             self.object = nil
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        data = try container.decodeIfPresent([ModelDTO].self, forKey: .data)
+        let hasData = container.contains(.data) && ((try? container.decodeNil(forKey: .data)) == false)
+        if hasData {
+            // A `data` key that is not an array is a broken response, not an
+            // empty catalogue: keep failing loudly in that case.
+            guard let list = try? container.decodeIfPresent(LossyModelList.self, forKey: .data) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .data,
+                    in: container,
+                    debugDescription: "data 不是模型数组"
+                )
+            }
+            data = list.models
+        } else {
+            data = nil
+        }
         object = try container.decodeIfPresent(String.self, forKey: .object)
+    }
+
+    /// Decodes every element it can and skips the rest. One malformed entry
+    /// (missing `id`, unexpected shape) must not throw away the whole
+    /// catalogue — several compatible servers mix in non-model objects.
+    static func decodeLossy(_ source: any UnkeyedDecodingContainer) -> [ModelDTO] {
+        var container = source
+        var items: [ModelDTO] = []
+        while !container.isAtEnd {
+            let before = container.currentIndex
+            if let item = try? container.decode(ModelDTO.self) {
+                items.append(item)
+            } else {
+                // Consume the element we could not read, otherwise the
+                // container never advances and this loop spins forever.
+                _ = try? container.decode(JSONValue.self)
+            }
+            if container.currentIndex == before { break }
+        }
+        return items
+    }
+
+    private struct LossyModelList: Decodable {
+        var models: [ModelDTO]
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.unkeyedContainer()
+            models = ModelsResponseDTO.decodeLossy(container)
+        }
     }
 }
 

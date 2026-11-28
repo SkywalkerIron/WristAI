@@ -10,6 +10,13 @@ public enum ChatEvent: Sendable {
     case failed(ChatMessage, APIError)
 }
 
+/// Fixed strings the conversation layer writes into `ChatMessage.content`.
+/// `ContextBuilder` recognises them so synthetic rows never become context.
+public enum ChatPlaceholder {
+    /// Stored when the user stops a reply before the first token arrived.
+    public static let stopped = "（已停止生成）"
+}
+
 /// Everything needed to produce one assistant reply.
 public struct TurnRequest: Sendable {
     public var session: ChatSession
@@ -48,6 +55,8 @@ public final class ChatService: Sendable {
     private let secrets: any SecretStore
     private let client: any AIChatProviding
     private let logger: AppLogger
+    private let gate = TurnGate()
+    private let sweep = StartupSweep()
 
     public init(
         chatStore: any ChatStore,
@@ -66,6 +75,18 @@ public final class ChatService: Sendable {
     public func turn(_ request: TurnRequest) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task(priority: .userInitiated) { [self] in
+                let sessionID = request.session.id
+                // Two concurrent turns for one session would interleave their
+                // placeholder rows and persist half-written snapshots of each
+                // other's message. The second caller is rejected instead.
+                guard await gate.begin(sessionID) else {
+                    continuation.finish(throwing: APIError.http(
+                        status: 409,
+                        message: "该对话正在生成回复，请先停止"
+                    ))
+                    return
+                }
+                await recoverInterruptedMessagesIfNeeded()
                 do {
                     try await run(request, continuation: continuation)
                     continuation.finish()
@@ -79,6 +100,7 @@ public final class ChatService: Sendable {
                     logger.error("turn failed: \(mapped.errorDescription)")
                     continuation.finish(throwing: mapped)
                 }
+                await gate.end(sessionID)
             }
             continuation.onTermination = { _ in task.cancel() }
         }
@@ -92,43 +114,25 @@ public final class ChatService: Sendable {
             .first { $0.id == request.model.providerID }
         guard let provider else { throw APIError.notConfigured }
 
-        let apiKey = (try? secrets.get(provider.apiKeyReference)) ?? ""
+        // A locked keychain or a corrupted item is not "no key configured";
+        // surface the real failure instead of silently asking the user to
+        // paste the key again.
+        let apiKey: String
+        do {
+            apiKey = try secrets.get(provider.apiKeyReference) ?? ""
+        } catch {
+            logger.error("keychain read failed: \(error)")
+            throw APIError.network("无法读取 API Key（\(error.localizedDescription)）")
+        }
         guard !apiKey.isEmpty else { throw APIError.missingAPIKey }
 
-        let now = Date()
-        let order = now.timeIntervalSinceReferenceDate
+        let parameters = request.model.parameterOverrides.merged(over: provider.defaultParameters)
 
-        // 1. Persist the user message.
-        if let input = request.input, !input.isEmpty {
-            let userMessage = ChatMessage(
-                sessionID: request.session.id,
-                role: .user,
-                content: input,
-                createdAt: now,
-                modelID: request.model.id,
-                order: order
-            )
-            try await chatStore.appendMessage(userMessage)
-            continuation.yield(.userAppended(userMessage))
-        }
-
-        // 2. Create the assistant placeholder so the UI can show progress.
-        let placeholder = ChatMessage(
-            sessionID: request.session.id,
-            role: .assistant,
-            content: "",
-            createdAt: now.addingTimeInterval(0.001),
-            isStreaming: true,
-            modelID: request.model.id,
-            order: order + 0.001
-        )
-        try await chatStore.appendMessage(placeholder)
-        continuation.yield(.assistantCreated(placeholder))
-
-        // 3. Resolve the effective context. For regeneration the last user
-        //    message is already part of the history.
+        // 1. Build the context *before* writing anything: regeneration fails
+        //    here when the session has no user message, and a placeholder
+        //    persisted first would stay `isStreaming` forever.
         var contextHistory = request.history
-        var contextInput = request.input
+        let contextInput = request.input
         if contextInput == nil {
             let sorted = MessageOrdering.sorted(request.history)
             guard let index = sorted.lastIndex(where: { $0.role == .user }) else {
@@ -142,11 +146,50 @@ public final class ChatService: Sendable {
             input: contextInput,
             systemPrompt: request.assistant?.systemPrompt,
             preferences: request.preferences,
-            contextWindow: request.model.contextWindow
+            contextWindow: request.model.contextWindow,
+            reservedOutputTokens: parameters.maxTokens ?? ContextBuilder.defaultReservedOutputTokens
         )
         logger.debug("context built: \(context.messages.count) messages, ~\(context.estimatedTokens) tokens")
 
-        let parameters = request.model.parameterOverrides.merged(over: provider.defaultParameters)
+        // 2. The session must still exist: a turn started from a list row that
+        //    was deleted meanwhile would only create orphan messages.
+        guard try await chatStore.fetchSession(id: request.session.id) != nil else {
+            throw APIError.decodingFailed("对话已被删除")
+        }
+
+        // 3. Record which model this conversation uses.
+        await adoptModel(request.model.id, sessionID: request.session.id)
+
+        let now = Date()
+        let order = now.timeIntervalSinceReferenceDate
+
+        // 4. Persist the user message.
+        if let input = request.input, !input.isEmpty {
+            let userMessage = ChatMessage(
+                sessionID: request.session.id,
+                role: .user,
+                content: input,
+                createdAt: now,
+                modelID: request.model.id,
+                order: order
+            )
+            try await chatStore.appendMessage(userMessage)
+            continuation.yield(.userAppended(userMessage))
+        }
+
+        // 5. Create the assistant placeholder so the UI can show progress.
+        let placeholder = ChatMessage(
+            sessionID: request.session.id,
+            role: .assistant,
+            content: "",
+            createdAt: now.addingTimeInterval(0.001),
+            isStreaming: true,
+            modelID: request.model.id,
+            order: order + 0.001
+        )
+        try await chatStore.appendMessage(placeholder)
+        continuation.yield(.assistantCreated(placeholder))
+
         let shouldStream = request.preferences.streamByDefault && provider.supportsStreaming
         let chatRequest = ChatRequest(
             provider: provider,
@@ -157,19 +200,32 @@ public final class ChatService: Sendable {
             stream: shouldStream
         )
 
-        if shouldStream {
-            try await streamReply(
-                chatRequest,
-                placeholder: placeholder,
-                session: request.session,
-                continuation: continuation
-            )
-        } else {
-            try await completeReply(
-                chatRequest,
-                placeholder: placeholder,
-                continuation: continuation
-            )
+        do {
+            if shouldStream {
+                try await streamReply(
+                    chatRequest,
+                    placeholder: placeholder,
+                    session: request.session,
+                    continuation: continuation
+                )
+            } else {
+                try await completeReply(
+                    chatRequest,
+                    placeholder: placeholder,
+                    session: request.session,
+                    continuation: continuation
+                )
+            }
+        } catch {
+            // The reply loops handle their own failures; this covers errors
+            // raised while persisting the final snapshot. The row must still
+            // reach a terminal state, and the failure is reported as an event
+            // (like every other generation error) rather than thrown.
+            let mapped = APIError.from(error)
+            logger.error("turn finalisation failed: \(mapped.errorDescription)")
+            let failed = placeholder.updating(isStreaming: false, error: mapped.errorDescription)
+            try? await chatStore.updateMessage(failed)
+            continuation.yield(.failed(failed, mapped))
         }
     }
 
@@ -182,6 +238,7 @@ public final class ChatService: Sendable {
         var content = ""
         var reasoning = ""
         var tokenCount: Int?
+        var finishReason: String?
         var lastPersist = Date()
 
         do {
@@ -195,8 +252,8 @@ public final class ChatService: Sendable {
                     continuation.yield(.reasoningDelta(delta))
                 case .usage(let total):
                     tokenCount = total
-                case .finished:
-                    break
+                case .finished(let reason):
+                    finishReason = reason
                 case .failed(let error):
                     throw error
                 }
@@ -207,7 +264,13 @@ public final class ChatService: Sendable {
                         reasoning: reasoning,
                         isStreaming: true
                     )
-                    try? await chatStore.updateMessage(snapshot)
+                    do {
+                        try await chatStore.updateMessage(snapshot)
+                    } catch {
+                        // The answer is still in memory and is written by the
+                        // terminal update; do not abort the stream for it.
+                        logger.error("stream snapshot persist failed: \(error)")
+                    }
                 }
             }
         } catch {
@@ -215,11 +278,11 @@ public final class ChatService: Sendable {
             if mapped == .cancelled {
                 // "Stop generating" — keep whatever arrived, no error banner.
                 let final = placeholder.updating(
-                    content: content.isEmpty ? "（已停止生成）" : content,
+                    content: content.isEmpty ? ChatPlaceholder.stopped : content,
                     reasoning: reasoning,
                     isStreaming: false
                 )
-                try await chatStore.updateMessage(final)
+                try? await chatStore.updateMessage(final)
                 continuation.yield(.completed(final))
                 return
             }
@@ -234,38 +297,73 @@ public final class ChatService: Sendable {
             return
         }
 
-        let final = placeholder.updating(
+        // A stream that ends without any text leaves an empty bubble behind;
+        // report it instead of pretending the answer was empty on purpose.
+        if content.isEmpty, reasoning.isEmpty {
+            let mapped = APIError.decodingFailed("模型没有返回任何内容")
+            let failed = placeholder.updating(isStreaming: false, error: mapped.errorDescription)
+            try? await chatStore.updateMessage(failed)
+            continuation.yield(.failed(failed, mapped))
+            return
+        }
+
+        var final = placeholder.updating(
             content: content,
             reasoning: reasoning,
             isStreaming: false,
             tokens: tokenCount
         )
+        if finishReason == "length", !final.content.isEmpty {
+            final.content += "\n\n（回答因长度限制被截断）"
+        }
         try await chatStore.updateMessage(final)
-        await autoTitleIfNeeded(session: session, placeholder: placeholder)
+        await autoTitleIfNeeded(session: session)
         continuation.yield(.completed(final))
     }
 
     private func completeReply(
         _ chatRequest: ChatRequest,
         placeholder: ChatMessage,
+        session: ChatSession,
         continuation: AsyncThrowingStream<ChatEvent, Error>.Continuation
     ) async throws {
         do {
             let result = try await client.complete(request: chatRequest)
+            if result.content.isEmpty, (result.reasoningContent ?? "").isEmpty {
+                let mapped = APIError.decodingFailed("模型没有返回任何内容")
+                let failed = placeholder.updating(isStreaming: false, error: mapped.errorDescription)
+                try? await chatStore.updateMessage(failed)
+                continuation.yield(.failed(failed, mapped))
+                return
+            }
             if !result.content.isEmpty {
                 continuation.yield(.contentDelta(result.content))
             }
-            let final = placeholder.updating(
+            var final = placeholder.updating(
                 content: result.content,
                 reasoning: result.reasoningContent,
                 isStreaming: false,
                 tokens: result.totalTokens
             )
+            if result.finishReason == "length", !final.content.isEmpty {
+                // Same marker as the streaming path, so a truncated answer is
+                // never mistaken for a complete one.
+                final.content += "\n\n（回答因长度限制被截断）"
+            }
             try await chatStore.updateMessage(final)
+            await autoTitleIfNeeded(session: session)
             continuation.yield(.completed(final))
         } catch {
             let mapped = APIError.from(error)
-            if mapped == .cancelled { return }
+            if mapped == .cancelled {
+                let stopped = placeholder.updating(
+                    content: ChatPlaceholder.stopped,
+                    isStreaming: false
+                )
+                try? await chatStore.updateMessage(stopped)
+                continuation.yield(.completed(stopped))
+                return
+            }
             let failed = placeholder.updating(
                 content: "",
                 isStreaming: false,
@@ -276,18 +374,80 @@ public final class ChatService: Sendable {
         }
     }
 
+    /// Records the model used for this conversation. Re-reads the row first:
+    /// the caller's snapshot predates the turn and would roll back
+    /// `messageCount`/`updatedAt`/`revision` if written back as-is.
+    private func adoptModel(_ model: ModelIdentifier, sessionID: UUID) async {
+        guard var current = try? await chatStore.fetchSession(id: sessionID) else { return }
+        guard current.modelID != model else { return }
+        current.modelID = model
+        do {
+            try await chatStore.updateSession(current)
+        } catch {
+            logger.error("session model write-back failed: \(error)")
+        }
+    }
+
     /// Turns "新对话" into a short title based on the first user message.
-    private func autoTitleIfNeeded(session: ChatSession, placeholder: ChatMessage) async {
+    private func autoTitleIfNeeded(session: ChatSession) async {
         guard session.title == "新对话" || session.title.isEmpty else { return }
         let messages = (try? await chatStore.fetchMessages(sessionID: session.id)) ?? []
         guard let firstUser = messages.first(where: { $0.role == .user }),
               !firstUser.content.isEmpty else { return }
-        var updated = session
+        // Re-read the row: the caller's snapshot predates the user message and
+        // would roll back messageCount/updatedAt/revision if written back.
+        guard var updated = try? await chatStore.fetchSession(id: session.id) else { return }
+        guard updated.title == "新对话" || updated.title.isEmpty else { return }
         let trimmed = firstUser.content
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         updated.title = String(trimmed.prefix(24))
-        try? await chatStore.updateSession(updated)
+        do {
+            try await chatStore.updateSession(updated)
+        } catch {
+            logger.error("auto title failed: \(error)")
+        }
+    }
+
+    /// Repairs rows left `isStreaming` by a previous process. Runs once per
+    /// service instance, before the first turn, so a missing app-level call
+    /// site only delays the cleanup instead of losing it.
+    private func recoverInterruptedMessagesIfNeeded() async {
+        guard await sweep.claim() else { return }
+        do {
+            let recovered = try await ChatStoreRecovery.recoverInterruptedMessages(in: chatStore)
+            if recovered > 0 {
+                logger.notice("recovered \(recovered) interrupted message(s)")
+            }
+        } catch {
+            logger.error("interrupted message sweep failed: \(error)")
+        }
+    }
+}
+
+/// Serialises turns per session (one in-flight generation per conversation).
+private actor TurnGate {
+    private var active: Set<UUID> = []
+
+    func begin(_ id: UUID) -> Bool {
+        guard !active.contains(id) else { return false }
+        active.insert(id)
+        return true
+    }
+
+    func end(_ id: UUID) {
+        active.remove(id)
+    }
+}
+
+/// One-shot latch for the startup sweep.
+private actor StartupSweep {
+    private var done = false
+
+    func claim() -> Bool {
+        if done { return false }
+        done = true
+        return true
     }
 }
 
