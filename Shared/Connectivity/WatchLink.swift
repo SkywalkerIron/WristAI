@@ -233,6 +233,9 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
         }
     }
 
+    // `sessionDidBecomeInactive` / `sessionDidDeactivate` exist only on iOS —
+    // watchOS marks both unavailable, so the watch build fails without the guard.
+    #if os(iOS)
     nonisolated public func sessionDidBecomeInactive(_ session: WCSession) {
         Task { @MainActor in
             state = .inactive
@@ -249,6 +252,7 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
             session.activate()
         }
     }
+    #endif
 
     nonisolated public func sessionReachabilityDidChange(_ session: WCSession) {
         Task { @MainActor in
