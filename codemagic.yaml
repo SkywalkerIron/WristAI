@@ -211,3 +211,76 @@ workflows:
             -configuration Release \
             CODE_SIGNING_ALLOWED=NO \
             -quiet
+
+  ipa-unsigned:
+    name: "未签名 IPA（手机 + 手表合成一个包，可侧载）"
+    max_build_duration: 60
+    environment:
+      xcode: "16.4"
+      vars:
+        SCHEME: WristAI
+    triggering:
+      events: []
+      # 仅手动触发
+    scripts:
+      - name: "安装 XcodeGen"
+        script: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen --version
+      - name: "生成 Xcode 工程"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          xcodegen generate --project . --spec project.yml
+      - name: "归档 iOS App（关闭签名，含内嵌手表 App）"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          rm -rf build/WristAI.xcarchive
+          xcodebuild archive \
+            -project WristAI.xcodeproj \
+            -scheme "$SCHEME" \
+            -archivePath "$CM_BUILD_DIR/build/WristAI.xcarchive" \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY=""
+      - name: "检查手表 App 是否嵌入"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          APP="build/WristAI.xcarchive/Products/Applications/WristAI.app"
+          test -d "$APP" || { echo "❌ 归档里没有 WristAI.app"; exit 1; }
+          echo "== WristAI.app 顶层 =="
+          ls -1 "$APP"
+          WATCH_APP="$APP/Watch/WristAIWatch.app"
+          if [ ! -d "$WATCH_APP" ]; then
+            echo "❌ 没有找到内嵌手表 App：$WATCH_APP"
+            find "$APP" -maxdepth 3 -name "*.app" -print
+            exit 1
+          fi
+          echo "✅ 已内嵌手表 App："
+          ls -1 "$WATCH_APP"
+          echo "== 手表扩展 =="
+          ls -1 "$WATCH_APP/PlugIns" 2>/dev/null || echo "（无 PlugIns）"
+      - name: "打包未签名 IPA"
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          APP="build/WristAI.xcarchive/Products/Applications/WristAI.app"
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          cd build/ipa
+          # 先压缩，避免 zip 把 .app 内部的符号链接展开成普通文件
+          zip -qry "$CM_BUILD_DIR/build/WristAI-unsigned.ipa" Payload
+          cd "$CM_BUILD_DIR"
+          ls -lh build/WristAI-unsigned.ipa
+          echo "== IPA 内容（前 40 项）=="
+          unzip -l build/WristAI-unsigned.ipa | head -40
+    artifacts:
+      - $CM_BUILD_DIR/build/WristAI-unsigned.ipa
+
