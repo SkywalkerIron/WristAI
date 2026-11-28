@@ -92,10 +92,16 @@ public final class WatchHomeViewModel: ObservableObject {
     public func refresh() {
         guard let container else { return }
         Task {
-            let models = try await container.configurationStore.fetchModels()
-            let defaultID = container.preferencesStore.preferences.defaultModelID
-            await MainActor.run {
-                self.currentModel = models.first(where: { $0.id == defaultID }) ?? models.first
+            do {
+                let models = try await container.configurationStore.fetchModels()
+                let defaultID = container.preferencesStore.preferences.defaultModelID
+                await MainActor.run {
+                    self.currentModel = models.first(where: { $0.id == defaultID }) ?? models.first
+                }
+            } catch {
+                await MainActor.run {
+                    self.currentModel = nil
+                }
             }
         }
     }
@@ -104,7 +110,11 @@ public final class WatchHomeViewModel: ObservableObject {
         guard let container else { return }
         Task {
             let session = ChatSession()
-            try await container.chatStore.createSession(session)
+            do {
+                try await container.chatStore.createSession(session)
+            } catch {
+                // Ignore errors for now
+            }
         }
     }
 }

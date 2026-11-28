@@ -21,6 +21,9 @@ public struct UserPreferences: Codable, Hashable, Sendable {
     public var showTimestamps: Bool
     public var hapticsEnabled: Bool
     public var reduceMotion: Bool
+    /// Auto-speak AI replies and voice settings.
+    public var voiceEnabled: Bool
+    public var voiceSettings: VoiceSettings
 
     public init(
         defaultModelID: ModelIdentifier? = nil,
@@ -36,7 +39,9 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         streamByDefault: Bool = true,
         showTimestamps: Bool = false,
         hapticsEnabled: Bool = true,
-        reduceMotion: Bool = false
+        reduceMotion: Bool = false,
+        voiceEnabled: Bool = true,
+        voiceSettings: VoiceSettings = .default
     ) {
         self.defaultModelID = defaultModelID
         self.defaultAssistantID = defaultAssistantID
@@ -52,6 +57,8 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         self.showTimestamps = showTimestamps
         self.hapticsEnabled = hapticsEnabled
         self.reduceMotion = reduceMotion
+        self.voiceEnabled = voiceEnabled
+        self.voiceSettings = voiceSettings
     }
 
     public static let `default` = UserPreferences()

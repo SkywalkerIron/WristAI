@@ -163,13 +163,20 @@ public final class ChatViewModel: ObservableObject {
     private func loadHistory() {
         guard let container, let session else { return }
         Task {
-            let messages = try await container.chatStore.fetchMessages(sessionID: session.id)
-            let modelID = session.modelID ?? container.preferencesStore.preferences.defaultModelID
-            if let modelID {
-                model = try await container.configurationStore.fetchModels().first(where: { $0.id == modelID })
-            }
-            await MainActor.run {
-                self.messages = messages
+            do {
+                let messages = try await container.chatStore.fetchMessages(sessionID: session.id)
+                let modelID = session.modelID ?? container.preferencesStore.preferences.defaultModelID
+                if let modelID {
+                    model = try await container.configurationStore.fetchModels().first(where: { $0.id == modelID })
+                }
+                await MainActor.run {
+                    self.messages = messages
+                }
+            } catch {
+                await MainActor.run {
+                    self.showError = true
+                    self.errorMessage = "加载聊天记录失败"
+                }
             }
         }
     }
@@ -184,17 +191,24 @@ public final class ChatViewModel: ObservableObject {
         isGenerating = true
         streamingReasoning = nil
 
-        let assistant = container.preferencesStore.preferences.defaultAssistantID
-            .flatMap { id in
-                try? await container.configurationStore.fetchAssistants().first(where: { $0.id == id })
-            } ?? AssistantProfile.builtInDefault
+        let assistant: AssistantProfile?
+        let assistantID = container.preferencesStore.preferences.defaultAssistantID
+        if let id = assistantID {
+            do {
+                assistant = try await container.configurationStore.fetchAssistants().first(where: { $0.id == id })
+            } catch {
+                assistant = nil
+            }
+        } else {
+            assistant = nil
+        }
 
         let request = TurnRequest(
             session: session,
             history: messages,
             input: text,
             model: model,
-            assistant: assistant,
+            assistant: assistant ?? AssistantProfile.builtInDefault,
             preferences: container.preferencesStore.preferences
         )
 
