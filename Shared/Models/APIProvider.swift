@@ -60,8 +60,7 @@ public struct APIProvider: Identifiable, Codable, Hashable, Sendable {
         self.isArchived = isArchived
     }
 
-    /// Normalised endpoint root, see `BaseURLNormalizer`.
-    public var normalizedBaseURL: URL { baseURL }
-
-    public var hasAPIKey: Bool { !apiKeyReference.isEmpty }
+    /// Normalised endpoint root (trailing slashes removed), see
+    /// `BaseURLNormalizer`.
+    public var normalizedBaseURL: URL { BaseURLNormalizer(url: baseURL).url }
 }

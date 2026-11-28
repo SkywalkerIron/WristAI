@@ -3,12 +3,12 @@ import Foundation
 /// Provider adapter seam. `OpenAIClient` implements this today; Anthropic,
 /// Gemini and the Responses API can be added later without touching the
 /// conversation layer.
-public protocol ProviderAdapter: Sendable {
+///
+/// This refines `AIChatProviding` instead of repeating its requirements, so the
+/// two protocols cannot drift apart: an adapter is a chat provider that also
+/// carries a stable `name`.
+public protocol ProviderAdapter: AIChatProviding {
     var name: String { get }
-    func fetchModels(provider: APIProvider, apiKey: String) async throws -> [AIModel]
-    func stream(request: ChatRequest) -> AsyncThrowingStream<StreamingEvent, Error>
-    func complete(request: ChatRequest) async throws -> ChatCompletionResult
-    func test(provider: APIProvider, apiKey: String) async throws -> ConnectivityTestResult
 }
 
 extension OpenAIClient: ProviderAdapter {

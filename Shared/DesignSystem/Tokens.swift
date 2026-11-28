@@ -4,7 +4,7 @@ import SwiftUI
 /// Design tokens shared by both platforms. Every UI component reads from here
 /// so the app has one consistent palette instead of scattered ad-hoc colors.
 public enum AppColors {
-    public static let accent = Color("AccentColor", bundle: nil)
+    public static let accent = Color.accentColor
     public static let userBubble = Color.blue.opacity(0.92)
     public static let assistantBubble = Color.secondary.opacity(0.16)
     public static let errorBubble = Color.red.opacity(0.14)

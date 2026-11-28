@@ -86,8 +86,23 @@ public enum APIError: Error, Equatable, Sendable {
     /// Maps an HTTP status plus response body onto a typed error.
     public static func from(status: Int, body: String?) -> APIError {
         switch status {
+        case 400, 422:
+            // Proxies and some compatible servers report protocol level
+            // failures as 400/422 instead of 401/404/413.
+            if let kind = classify(body: body) {
+                switch kind {
+                case .model: return .modelNotFound("unknown")
+                case .authentication: return .unauthorized
+                case .quota: return .insufficientQuota
+                case .contextLength: return .payloadTooLarge
+                }
+            }
+            return .http(status: status, message: trimmed(body))
         case 401:
             return .unauthorized
+        case 402:
+            // "Payment Required" — the account is out of credit.
+            return .insufficientQuota
         case 403:
             return .forbidden
         case 404:
@@ -95,14 +110,15 @@ public enum APIError: Error, Equatable, Sendable {
                 return .modelNotFound("unknown")
             }
             return .http(status: status, message: trimmed(body))
-        case 408:
+        case 408, 504:
             return .timeout
         case 413:
             return .payloadTooLarge
         case 429:
             if let body, body.localizedCaseInsensitiveContains("quota")
                 || body.localizedCaseInsensitiveContains("insufficient")
-                || body.localizedCaseInsensitiveContains("余额") {
+                || body.localizedCaseInsensitiveContains("余额")
+                || body.localizedCaseInsensitiveContains("credit") {
                 return .insufficientQuota
             }
             return .rateLimited
@@ -113,9 +129,57 @@ public enum APIError: Error, Equatable, Sendable {
         }
     }
 
+    private enum BodyKind {
+        case model
+        case authentication
+        case quota
+        case contextLength
+    }
+
+    /// Best-effort classification of an error body. Only used for statuses
+    /// whose meaning depends on the payload (400/422), so a plain "not found"
+    /// page cannot be misread as an authentication failure.
+    private static func classify(body: String?) -> BodyKind? {
+        guard let body else { return nil }
+        let lower = body.lowercased()
+        let mentionsModel = lower.contains("model")
+        if mentionsModel
+            && (lower.contains("not found")
+                || lower.contains("does not exist")
+                || lower.contains("unknown")
+                || lower.contains("not available")
+                || lower.contains("invalid model")
+                || lower.contains("unsupported model")) {
+            return .model
+        }
+        if lower.contains("invalid api key")
+            || lower.contains("incorrect api key")
+            || lower.contains("invalid_api_key")
+            || lower.contains("authentication") {
+            return .authentication
+        }
+        if lower.contains("quota")
+            || lower.contains("insufficient")
+            || lower.contains("余额")
+            || lower.contains("credit") {
+            return .quota
+        }
+        if lower.contains("context length")
+            || lower.contains("context_length")
+            || lower.contains("maximum context")
+            || lower.contains("too many tokens")
+            || lower.contains("request too large") {
+            return .contextLength
+        }
+        return nil
+    }
+
     public static func from(_ error: Error) -> APIError {
         if let apiError = error as? APIError { return apiError }
         if error is CancellationError { return .cancelled }
+        if error is DecodingError {
+            return .decodingFailed(String(describing: error))
+        }
         #if canImport(FoundationNetworking)
         return .network(error.localizedDescription)
         #else
@@ -125,14 +189,13 @@ public enum APIError: Error, Equatable, Sendable {
                 return .cancelled
             case .timedOut:
                 return .timeout
+            case .badURL, .unsupportedURL:
+                return .invalidURL
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed:
                 return .network(urlError.localizedDescription)
             default:
                 return .network(urlError.localizedDescription)
             }
-        }
-        if error is DecodingError {
-            return .decodingFailed(String(describing: error))
         }
         return .network(error.localizedDescription)
         #endif
@@ -142,6 +205,59 @@ public enum APIError: Error, Equatable, Sendable {
         guard let body else { return nil }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return String(trimmed.prefix(300))
+        // Provider error bodies sometimes echo the submitted credential
+        // ("Incorrect API key provided: sk-..."). This text is shown in the UI
+        // and written to the log ring buffer, so redact it at the single funnel
+        // every HTTP error passes through.
+        return String(SecretRedactor.redact(trimmed).prefix(300))
     }
+}
+
+// MARK: - NSError bridging
+
+/// `Error.localizedDescription` (used by the UI for errors that are not
+/// matched explicitly) must return the same Chinese text as `errorDescription`.
+///
+/// `LocalizedError` cannot be used here without breaking the public API:
+/// its requirement is `String?`, and a non-optional `String` witness is only
+/// accepted for `@objc` protocols. `CustomNSError` supplies the same
+/// `NSLocalizedDescriptionKey` during NSError bridging while `errorDescription`
+/// stays non-optional for existing log interpolations.
+extension APIError: CustomNSError {
+    public static var errorDomain: String { "com.wristai.apierror" }
+
+    /// Stable numeric code for logs and crash reports.
+    public var errorCode: Int {
+        switch self {
+        case .invalidBaseURL: return 1
+        case .invalidURL: return 2
+        case .missingAPIKey: return 3
+        case .invalidResponse: return 4
+        case .http: return 5
+        case .unauthorized: return 6
+        case .forbidden: return 7
+        case .modelNotFound: return 8
+        case .rateLimited: return 9
+        case .insufficientQuota: return 10
+        case .network: return 11
+        case .timeout: return 12
+        case .cancelled: return 13
+        case .decodingFailed: return 14
+        case .streamInterrupted: return 15
+        case .noModelsAvailable: return 16
+        case .payloadTooLarge: return 17
+        case .notConfigured: return 18
+        case .relayUnavailable: return 19
+        }
+    }
+
+    public var errorUserInfo: [String: Any] {
+        [NSLocalizedDescriptionKey: errorDescription]
+    }
+}
+
+/// Makes `String(describing: error)` / `AppLogger.error(_:)` print the same
+/// Chinese text instead of the raw case name.
+extension APIError: CustomStringConvertible {
+    public var description: String { errorDescription }
 }

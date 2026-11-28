@@ -15,45 +15,72 @@ public struct AppLogger: Sendable {
     }
 
     public func debug(_ message: String) {
-        logger.debug("\(SecretRedactor.redact(message), privacy: .public)")
+        logger.debug("\(record(level: "debug", message: message), privacy: .public)")
     }
 
     public func info(_ message: String) {
-        logger.info("\(SecretRedactor.redact(message), privacy: .public)")
+        logger.info("\(record(level: "info", message: message), privacy: .public)")
     }
 
     public func notice(_ message: String) {
-        logger.notice("\(SecretRedactor.redact(message), privacy: .public)")
+        logger.notice("\(record(level: "notice", message: message), privacy: .public)")
     }
 
     public func error(_ message: String) {
-        logger.error("\(SecretRedactor.redact(message), privacy: .public)")
+        logger.error("\(record(level: "error", message: message), privacy: .public)")
     }
 
     public func error(_ error: Error) {
         self.error(String(describing: error))
+    }
+
+    /// Redacts once, feeds the in-app ring buffer (Settings → 错误日志) and
+    /// returns the safe text for the unified log.
+    private func record(level: String, message: String) -> String {
+        let redacted = SecretRedactor.redact(message)
+        InMemoryLogStore.shared.append(level: level, category: category, message: redacted)
+        return redacted
     }
 }
 
 /// Removes secrets from arbitrary strings before they are logged or exported.
 public enum SecretRedactor {
     /// Patterns that look like provider API keys.
-    private static let tokenPatterns: [(String, String)] = [
-        ("sk-[A-Za-z0-9_\\-]{8,}", "sk-••••••••"),
-        ("Bearer\\s+[A-Za-z0-9._\\-]{8,}", "Bearer ••••••••"),
-        ("[A-Za-z0-9_\\-]{32,}", "••••••••")
-    ]
+    private struct Rule {
+        let regex: NSRegularExpression
+        let replacement: String
+    }
+
+    // Compiled once. `NSRegularExpression` is immutable and thread-safe;
+    // `nonisolated(unsafe)` opts out of the Sendable check for the static.
+    private nonisolated(unsafe) static let rules: [Rule] = {
+        let patterns: [(String, String)] = [
+            ("sk-[A-Za-z0-9_\\-]{8,}", "sk-••••••••"),
+            ("Bearer\\s+[A-Za-z0-9._\\-]{8,}", "Bearer ••••••••"),
+            ("[A-Za-z0-9_\\-]{32,}", "••••••••")
+        ]
+        return patterns.compactMap { pattern, replacement in
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+            return Rule(regex: regex, replacement: replacement)
+        }
+    }()
 
     /// Known header names whose values must never appear in logs.
     public static let sensitiveHeaderNames: Set<String> = [
-        "authorization", "api-key", "x-api-key", "x-goog-api-key",
-        "anthropic-dangerous-direct-browser-access"
+        "authorization", "proxy-authorization", "api-key", "x-api-key",
+        "x-goog-api-key", "x-auth-token", "x-api-token", "openai-api-key",
+        "cookie", "set-cookie", "anthropic-dangerous-direct-browser-access"
     ]
 
     public static func redact(_ text: String) -> String {
         var result = text
-        for (pattern, replacement) in tokenPatterns {
-            result = replace(pattern: pattern, in: result, with: replacement)
+        for rule in rules {
+            let range = NSRange(result.startIndex..., in: result)
+            result = rule.regex.stringByReplacingMatches(
+                in: result,
+                range: range,
+                withTemplate: rule.replacement
+            )
         }
         return result
     }
@@ -80,12 +107,6 @@ public enum SecretRedactor {
             }
         }
     }
-
-    private static func replace(pattern: String, in text: String, with template: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
-    }
 }
 
 /// Ring buffer of recent, redacted log lines shown in Settings → 错误日志.
@@ -109,10 +130,12 @@ public final class InMemoryLogStore: @unchecked Sendable {
     public static let shared = InMemoryLogStore()
     private let lock = NSLock()
     private var entries: [Entry] = []
-    public var capacity: Int
+    /// Immutable so it can be read under the lock without a second lock.
+    public let capacity: Int
 
     public init(capacity: Int = 300) {
-        self.capacity = capacity
+        // A non-positive capacity would make `removeFirst` over-remove.
+        self.capacity = max(capacity, 1)
     }
 
     public func append(level: String, category: String, message: String) {

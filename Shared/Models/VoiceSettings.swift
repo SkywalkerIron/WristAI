@@ -68,6 +68,39 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
         self.prefersExternalAudio = prefersExternalAudio
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case autoSpeak
+        case language
+        case voiceIdentifier
+        case rate
+        case pitch
+        case volume
+        case chunking
+        case speakReasoning
+        case prefersExternalAudio
+    }
+
+    /// Tolerant decoding, for the same reason as `UserPreferences`: the voice
+    /// block is nested inside the persisted preferences blob, so a field added
+    /// later must not invalidate the surrounding settings.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallback = VoiceSettings.default
+        autoSpeak = (try? container.decode(Bool.self, forKey: .autoSpeak)) ?? fallback.autoSpeak
+        language = (try? container.decode(String.self, forKey: .language)) ?? fallback.language
+        voiceIdentifier = (try? container.decode(String.self, forKey: .voiceIdentifier))
+            ?? fallback.voiceIdentifier
+        rate = (try? container.decode(Double.self, forKey: .rate)) ?? fallback.rate
+        pitch = (try? container.decode(Double.self, forKey: .pitch)) ?? fallback.pitch
+        volume = (try? container.decode(Double.self, forKey: .volume)) ?? fallback.volume
+        chunking = (try? container.decode(SpeechChunkMode.self, forKey: .chunking))
+            ?? fallback.chunking
+        speakReasoning = (try? container.decode(Bool.self, forKey: .speakReasoning))
+            ?? fallback.speakReasoning
+        prefersExternalAudio = (try? container.decode(Bool.self, forKey: .prefersExternalAudio))
+            ?? fallback.prefersExternalAudio
+    }
+
     public static let `default` = VoiceSettings()
 }
 

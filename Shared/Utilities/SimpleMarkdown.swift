@@ -26,6 +26,14 @@ public struct SimpleMarkdown: Sendable {
         }
     }
 
+    /// Compiled once. `renderInline` runs for every block on every streaming
+    /// update; recompiling the pattern per call was pure overhead.
+    /// `NSRegularExpression` is immutable and thread-safe, so the static is
+    /// shared (`nonisolated(unsafe)` satisfies Swift 6's Sendable check).
+    private nonisolated(unsafe) static let inlineRegex = try? NSRegularExpression(
+        pattern: "(\\*\\*|__)(.*?)\\1|(\\*|_)([^\\*_]+)\\3|`([^`]+)`|\\[([^\\]]+)\\]\\(([^)]+)\\)"
+    )
+
     /// Splits raw Markdown into block-level nodes.
     public static func parse(_ raw: String) -> [Block] {
         var blocks: [Block] = []
@@ -90,8 +98,7 @@ public struct SimpleMarkdown: Sendable {
     /// Renders inline styles (bold, italic, inline code) into an `AttributedString`.
     public static func renderInline(_ text: String) -> AttributedString {
         var result = AttributedString()
-        let pattern = "(\\*\\*|__)(.*?)\\1|(\\*|_)([^\\*_]+)\\3|`([^`]+)`"
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+        guard let regex = inlineRegex else {
             return AttributedString(text)
         }
         let range = NSRange(text.startIndex..., in: text)
@@ -102,7 +109,15 @@ public struct SimpleMarkdown: Sendable {
                 result.append(AttributedString(plain))
             }
             let matched = (text as NSString).substring(with: match.range)
-            if matched.hasPrefix("`") {
+            if match.range(at: 6).location != NSNotFound,
+               let labelRange = Range(match.range(at: 6), in: text),
+               let urlRange = Range(match.range(at: 7), in: text) {
+                var link = AttributedString(String(text[labelRange]))
+                if let url = URL(string: String(text[urlRange])) {
+                    link.link = url
+                }
+                result.append(link)
+            } else if matched.hasPrefix("`") {
                 var code = AttributedString(matched.trimmingCharacters(in: CharacterSet(charactersIn: "`")))
                 code.font = .system(.body, design: .monospaced)
                 result.append(code)
@@ -117,8 +132,9 @@ public struct SimpleMarkdown: Sendable {
             }
             cursor = match.range.location + match.range.length
         }
-        if cursor < text.count {
-            result.append(AttributedString((text as NSString).substring(from: cursor)))
+        let nsText = text as NSString
+        if cursor < nsText.length {
+            result.append(AttributedString(nsText.substring(from: cursor)))
         }
         return result
     }
@@ -135,9 +151,13 @@ public struct SimpleMarkdownView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 4 : 8) {
-            ForEach(SimpleMarkdown.parse(raw)) { block in
-                render(block)
+        // `Block.id` is regenerated every time `parse` runs, which happens on
+        // every streaming delta. Index-based identity keeps SwiftUI updating
+        // the existing rows instead of rebuilding all of them.
+        let blocks = SimpleMarkdown.parse(raw)
+        return VStack(alignment: .leading, spacing: compact ? 4 : 8) {
+            ForEach(blocks.indices, id: \.self) { index in
+                render(blocks[index])
             }
         }
     }

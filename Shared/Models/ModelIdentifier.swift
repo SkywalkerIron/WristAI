@@ -21,13 +21,16 @@ public struct ModelIdentifier: Codable, Hashable, Sendable, CustomStringConverti
     public var id: String { key }
 
     /// Parses the value produced by `key`. Returns `nil` for malformed input.
+    /// Splits on the first separator only, so a model id that itself contains
+    /// `::` (some gateways use namespaced ids) still round-trips.
     public init?(key: String) {
-        let parts = key.components(separatedBy: "::")
-        guard parts.count == 2,
-              let providerID = UUID(uuidString: parts[0]),
-              !parts[1].isEmpty
-        else { return nil }
+        guard let separator = key.range(of: "::") else { return nil }
+        let providerPart = String(key[..<separator.lowerBound])
+        let modelPart = String(key[separator.upperBound...])
+        guard let providerID = UUID(uuidString: providerPart), !modelPart.isEmpty else {
+            return nil
+        }
         self.providerID = providerID
-        self.modelID = parts[1]
+        self.modelID = modelPart
     }
 }

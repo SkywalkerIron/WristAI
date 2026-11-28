@@ -78,7 +78,7 @@ public struct MessageBubble: View {
                 }
             }
             SimpleMarkdownView(message.content, compact: false)
-                .textSelection(.enabled)
+                .modifier(SelectableTextModifier())
         }
         .padding(AppSpacing.m)
         .background(
@@ -135,5 +135,18 @@ public struct MessageBubble: View {
                     .foregroundStyle(.white)
             }
             .accessibilityHidden(true)
+    }
+}
+
+/// `textSelection` does not exist on watchOS, but this file is compiled into
+/// the watch app and the complication extension. Keep the iOS affordance
+/// without breaking the watch build.
+private struct SelectableTextModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(watchOS)
+        content
+        #else
+        content.textSelection(.enabled)
+        #endif
     }
 }

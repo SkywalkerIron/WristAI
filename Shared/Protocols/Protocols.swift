@@ -10,8 +10,6 @@ public protocol SecretStore: Sendable {
     func remove(_ key: String) throws
     func removeAll(withPrefix prefix: String) throws
     func allKeys() throws -> [String]
-
-    static func keychainServiceName() -> String
 }
 
 public enum SecretStoreKeys {
@@ -112,7 +110,7 @@ public protocol AIChatProviding: Sendable {
 
 // MARK: - Speech synthesis
 
-public protocol SpeechSynthesizing: AnyObject {
+public protocol SpeechSynthesizing: AnyObject, Sendable {
     var delegate: SpeechSynthesizerDelegate? { get set }
     var isSpeaking: Bool { get }
     var isPaused: Bool { get }
@@ -214,6 +212,7 @@ public enum WatchLinkState: Equatable, Sendable {
     }
 }
 
+@MainActor
 public protocol WatchLinking: AnyObject {
     var delegate: WatchLinkDelegate? { get set }
     var state: WatchLinkState { get }
@@ -226,6 +225,7 @@ public protocol WatchLinking: AnyObject {
     func cancelPendingMessages()
 }
 
+@MainActor
 public protocol WatchLinkDelegate: AnyObject {
     func watchLink(_ link: WatchLinking, didReceive envelope: SyncEnvelope)
     func watchLink(_ link: WatchLinking, didChangeState state: WatchLinkState)
