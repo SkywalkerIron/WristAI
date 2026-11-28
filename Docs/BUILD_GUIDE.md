@@ -3,7 +3,9 @@
 ## 前置要求
 
 - macOS 14.0+ (Sonoma)
-- Xcode 16.0+
+- Xcode 16.0+（`codemagic.yaml` 固定用 **16.4**；`project.yml` 里的
+  `SWIFT_DEFAULT_ACTOR_ISOLATION` 只有 Xcode 26 才认识，在 16.x 下会被忽略，
+  语义等价——Swift 6.0 默认就是 nonisolated）
 - XcodeGen (`brew install xcodegen`)
 
 ## 本地构建
@@ -49,43 +51,47 @@ git push codemagic main
 
 ### 2. 手动触发工作流
 
-在 Codemagic 控制台 → 项目 → 工作流 中选择以下工作流：
+`codemagic.yaml` 中三个工作流的 `triggering.events` 都是空数组，**只能手动触发**。
 
-#### validate 工作流
+在 Codemagic 控制台 → 项目 → 工作流 中选择：
 
-1. 安装 XcodeGen
-2. 生成 Xcode 工程
-3. 运行单元测试 (iOS Simulator)
-4. 编译 iOS App (Release)
-5. 编译 Watch App (Release)
-6. 检查工程一致性
-
-#### release 工作流
+#### validate 工作流（不需要签名）
 
 1. 安装 XcodeGen
 2. 生成 Xcode 工程
-3. 设置构建版本 (使用 `CM_BUILD_NUMBER`)
-4. 归档 iOS + Watch App
-5. 导出 IPA
+3. `xcodebuild -list` 检查 target/scheme
+4. 运行单元测试（iOS 模拟器，`iPhone 16`）
+5. 编译 iOS App（`generic/platform=iOS Simulator`，`CODE_SIGNING_ALLOWED=NO`）
+6. 编译 Watch App（`generic/platform=watchOS Simulator`，免签名）
 
-#### watch-archive 工作流
+#### release 工作流（需要签名）
+
+1. 检查 `TEAM_ID` 是否存在（缺失则立即失败）
+2. 安装 XcodeGen
+3. 把 `CM_BUILD_NUMBER` 写进 `project.yml` 的 `CURRENT_PROJECT_VERSION`，再生成工程
+4. 归档 iOS + Watch App（`-allowProvisioningUpdates`）
+5. 用 `PlistBuddy` 写入 `teamID` 后导出 IPA
+
+#### watch-build 工作流（不需要签名）
 
 1. 安装 XcodeGen
 2. 生成工程
-3. 单独归档 Watch App
+3. 编译 Watch App（`generic/platform=watchOS`）——**只做编译验证**，
+   Watch App 的 `SKIP_INSTALL=YES`，单独 archive 产不出可分发包
 
 ### 3. 填写签名参数
 
 在 Codemagic 控制台 → 项目 → 环境变量 中添加：
 
-| 变量 | 用途 | 获取方式 |
-|------|------|----------|
-| `TEAM_ID` | Apple Developer Team ID | Apple Developer 账号 → Membership |
-| `PROVISIONING_PROFILE` | 描述文件 UUID | Xcode → Signing & Capabilities |
-| `CERTIFICATE_PASSWORD` | 签名证书密码 | 导出证书时设置 |
-| `APPSTORE_API_KEY` | App Store Connect API Key | App Store Connect → Users and Access → Keys |
-| `APPSTORE_KEY_ID` | API Key ID | 同上 |
-| `APPSTORE_ISSUER_ID` | Issuer ID | 同上 |
+| 变量 | 用途 | 必需 |
+|------|------|------|
+| `TEAM_ID` | Apple Developer Team ID | 是 |
+| `APPSTORE_KEY_ID` | App Store Connect API Key ID | 否（仅上传 TestFlight） |
+| `APPSTORE_ISSUER_ID` | Issuer ID | 否（同上） |
+| `APPSTORE_API_KEY_PATH` | `.p8` 私钥在构建机上的路径 | 否（同上） |
+
+`PROVISIONING_PROFILE` / `CERTIFICATE_PASSWORD` 已不再使用：工作流走自动签名，
+证书和描述文件由 Codemagic 的代码签名集成提供（见 `Docs/SIGNING_GUIDE.md`）。
 
 ## 故障排查
 

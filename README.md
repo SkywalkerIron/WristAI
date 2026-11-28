@@ -1,15 +1,19 @@
 # WristAI
-# iPhone + Apple Watch 原生 AI 对话客户端
 
-## 项目概述
+iPhone + Apple Watch 原生 AI 对话客户端（iOS 18 / watchOS 11，Swift 6 严格并发）。
 
-WristAI 是一个原生 iOS + watchOS AI 对话客户端，支持：
+> **当前状态：尚未编译验证。** 本仓库的代码、`project.yml` 与 `codemagic.yaml` 都是在没有 Xcode 的环境中写的，
+> 从未运行过 `xcodegen` / `xcodebuild` / 单元测试。第一次在 Mac 上构建时请预期需要修编译错误。
+> 已知限制与待验证项见 [`Docs/KNOWN_ISSUES.md`](Docs/KNOWN_ISSUES.md)，本轮修复记录见
+> [`Docs/REPAIR_NOTES.md`](Docs/REPAIR_NOTES.md)。
 
-- 在 iPhone 上配置多个 OpenAI 兼容 API 服务（Base URL、API Key、模型参数）
+## 功能概览
+
+- 在 iPhone 上配置多个 OpenAI 兼容 API 服务（Base URL、API Key、模型参数、自定义请求头）
 - 自动获取模型列表，支持收藏、隐藏、手动添加模型
-- iPhone 完整聊天体验（文字输入、流式回复、语音播报、多轮对话）
-- Apple Watch 独立语音对话（语音输入、模型切换、流式回复、语音播报）
-- WatchConnectivity 双向同步（配置、聊天记录、API Key）
+- iPhone 完整聊天体验（文字输入、流式回复、推理内容折叠、语音播报、多轮对话）
+- Apple Watch：直连 API 的对话界面，语音输入走**系统听写**（watchOS 自带的文本输入），回复可流式显示
+- WatchConnectivity 同步（配置、聊天记录、API Key 经实时通道传输后立即写入 Keychain）
 - SwiftData 本地持久化 + Keychain 安全存储
 
 ## 快速开始
@@ -22,22 +26,25 @@ cd WristAI
 xcodegen generate --project . --spec project.yml
 ```
 
-### 2. 打开工程
+`project.yml` 是工程配置的唯一来源：**每次修改后都要重新 generate**，它还会覆写
+`iOS/Info.plist`、`WatchOS/Info.plist`、`WatchWidgets/Info.plist`、`Tests/Info.plist`。
+不要只改 plist 而不改 `project.yml`。
+
+### 2. 打开工程并配置签名
 
 ```bash
 open WristAI.xcodeproj
 ```
 
-### 3. 配置签名
+- 在 Xcode → target → Signing & Capabilities 里选择你的 Team（`project.yml` 故意不写死 `DEVELOPMENT_TEAM`）
+- 三个 target 都要能签名：`com.wristai.app`、`com.wristai.app.watchkitapp`、
+  `com.wristai.app.watchkitapp.watchcomplication`
+- 免费 Apple ID 也能编译并装到真机，但**个人团队签名 7 天过期**，需要重新编译安装
 
-- 在 Xcode 中选择你的 Apple Developer Team
-- iPhone App 和 Watch App 都需要分别签名
-- 免费 Apple ID 也可以编译和真机安装（7 天有效期）
+### 3. 首次运行
 
-### 4. 首次运行
-
-- 在 iPhone 上添加一个 OpenAI 兼容 API 服务（如 OpenRouter、DeepSeek 等）
-- 获取模型列表并收藏常用模型
+- 在 iPhone 上添加一个 OpenAI 兼容 API 服务（OpenRouter、DeepSeek、自建网关等）
+- 获取模型列表并收藏常用模型，或手动填写模型 ID
 - 开始聊天
 
 ## 架构
@@ -45,99 +52,94 @@ open WristAI.xcodeproj
 ```
 WristAI/
 ├── Shared/          # 公共业务逻辑（模型、网络、存储、同步、语音、设计系统）
-├── iOS/             # iPhone App
-│   ├── App/         # 入口和依赖注入
-│   ├── Views/       # 对话列表
-│   ├── Chat/        # 聊天界面
-│   ├── ModelManager/# 模型管理
-│   ├── Providers/   # API 服务管理
-│   ├── Assistants/  # AI 助手管理
-│   ├── WatchManager/# 手表管理
-│   └── Settings/    # 设置
-├── WatchOS/         # Apple Watch App
-│   ├── App/         # 入口和依赖注入
-│   └── Views/       # 手表界面
-├── WatchWidgets/    # 表盘复杂功能 + App Intents
-└── Tests/           # 单元测试
+├── iOS/             # iPhone App（App / Views / Chat / ModelManager / Providers / Assistants / WatchManager / Settings）
+├── WatchOS/         # Apple Watch App（App / Views）
+├── WatchWidgets/    # 表盘复杂功能（WidgetKit）+ App Intents
+└── Tests/           # 单元测试（逻辑测试，直接编译 Shared，不依赖宿主 App）
 ```
+
+`Shared/` 会被 iOS、watchOS、Widget 扩展和测试 target 分别编译一次，因此其中不能出现
+`#if os(...)` 之外的单平台 API。
 
 ## 构建
 
-### 验证构建（本地）
+### 本地验证
 
 ```bash
-# 安装 xcodegen
-brew install xcodegen
-
-# 生成工程
 xcodegen generate --project . --spec project.yml
 
-# 运行测试
-xcodebuild test -scheme WristAI -destination "platform=iOS Simulator,name=iPhone 16"
+# 单元测试（逻辑测试，跑在 iOS 模拟器上）
+xcodebuild test -project WristAI.xcodeproj -scheme WristAI \
+  -destination "platform=iOS Simulator,name=iPhone 16" -parallel-testing-enabled NO
 
-# 编译 iOS
-xcodebuild build -scheme WristAI -destination "generic/platform=iOS" -configuration Release
+# 编译 iOS（模拟器，免签名）
+xcodebuild build -project WristAI.xcodeproj -scheme WristAI \
+  -destination "generic/platform=iOS Simulator" -configuration Debug CODE_SIGNING_ALLOWED=NO
 
-# 编译 Watch
-xcodebuild build -scheme WristAIWatch -destination "generic/platform=watchOS" -configuration Release
+# 编译 Watch（模拟器，免签名）
+xcodebuild build -project WristAI.xcodeproj -scheme WristAIWatch \
+  -destination "generic/platform=watchOS Simulator" -configuration Debug CODE_SIGNING_ALLOWED=NO
 ```
 
 ### Codemagic 云端构建
 
-```bash
-# 推送到 Codemagic
-git remote add codemagic git@bitbucket.org:your-repo.git
-git push codemagic main
-```
+`codemagic.yaml` 里有三个**仅手动触发**的工作流（`triggering.events: []`，推代码不会自动跑）：
 
-Codemagic 会读取 `codemagic.yaml`，手动触发以下工作流：
+| 工作流 | 作用 | 需要签名 |
+|--------|------|----------|
+| `validate` | 生成工程 → 跑单元测试 → 编译 iOS/Watch（模拟器，免签名） | 否 |
+| `release` | 写入 `CM_BUILD_NUMBER` → 归档 iOS+Watch → 导出 IPA | 是（`TEAM_ID` + 证书/描述文件） |
+| `watch-build` | 单独编译 Watch App，仅做编译验证 | 否 |
 
-- `validate`: 安装 XcodeGen → 生成工程 → 运行测试 → 编译 iOS + Watch
-- `release`: 归档 → 导出 IPA
-- `watch-archive`: 单独归档 Watch App
+`release` 在 Codemagic 控制台需要配置：
 
-### 需要填写的 Codemagic 参数
+| 变量 | 用途 | 必需 |
+|------|------|------|
+| `TEAM_ID` | Apple Developer Team ID | 是 |
+| `APPSTORE_KEY_ID` / `APPSTORE_ISSUER_ID` / `APPSTORE_API_KEY_PATH` | 上传 TestFlight 用（当前 `publishing` 段是注释状态） | 否 |
 
-在 Codemagic 控制台 → 项目 → 环境变量 中添加：
-
-| 变量 | 用途 | 获取方式 |
-|------|------|----------|
-| `TEAM_ID` | Apple Developer Team ID | Apple Developer 账号 → Membership |
-| `PROVISIONING_PROFILE` | 描述文件 UUID | Xcode → Signing & Capabilities |
-| `CERTIFICATE_PASSWORD` | 签名证书密码 | 导出证书时设置 |
-| `APPSTORE_API_KEY` | App Store Connect API Key | App Store Connect → Users and Access → Keys |
-| `APPSTORE_KEY_ID` | API Key ID | 同上 |
-| `APPSTORE_ISSUER_ID` | Issuer ID | 同上 |
+另外需要在 Codemagic → 项目 → 代码签名里配置分发证书和描述文件（`codemagic.yaml` 中
+`ios_signing` 段已写好但被注释，取消注释即可）。没有这些配置时 `release` 会在「检查签名变量」步骤明确失败。
 
 ## 签名说明
 
 ### 免费签名（7 天有效期）
 
-- 使用 Xcode 登录 Apple ID
-- 选择 "Personal Team"
+- 使用 Xcode 登录 Apple ID，选择 "Personal Team"
 - 可以编译和真机安装
 - 7 天后自动过期，需要重新编译
 
 ### 正式签名（Apple Developer Program）
 
 - 需要付费 Apple Developer 账号（$99/年）
-- 在 Apple Developer 网站创建 App ID 和描述文件
-- 在 Xcode 中选择 "Automatically manage signing"
-- 上传 TestFlight 后 7 天内有效，之后需要重新上架
+- 在 Apple Developer 网站创建 App ID 和描述文件，或在 Xcode 中开启 "Automatically manage signing"
+- **TestFlight 构建的有效期是 90 天**：每个上传的构建在 90 天后过期，测试者需要更新到新构建；
+  过期后重新上传即可，不需要「重新上架」
 
 ## 隐私
 
 - API Key 存储在设备 Keychain 中，不会上传到任何服务器
 - 聊天记录保存在本地 SwiftData 数据库中
-- 语音输入使用系统原生功能，音频数据由系统处理
+- 语音输入使用系统听写，音频由系统处理；语音播报使用 `AVSpeechSynthesizer`
 - 不引入第三方分析统计 SDK
 
 ## 已知限制
 
-- 流式播报按句子分块，无法完全做到逐 token 同步
-- iPhone 中继模式尚未完整实现，目前仅支持直连
-- 表盘复杂功能为静态展示
+完整清单见 [`Docs/KNOWN_ISSUES.md`](Docs/KNOWN_ISSUES.md)，要点：
+
+- **未编译验证**：本仓库没有在 Xcode 下构建过，第一次构建大概率需要修错
+- **iPhone 中继仍是 stub**：`watchNetworkingMode = relayPreferred` 目前直接抛 `relayUnavailable`，
+  Watch 只能用直连模式
+- **Watch 语音输入不是自建录音**：用的是 watchOS 系统听写（`TextField` 触发的键盘听写），
+  没有 `AVAudioEngine` 录音链路；`SpeechRecognizing` 协议目前没有实现类
+- **表盘复杂功能是静态展示**，不读取真实数据
+- **流式播报按句子分块**，做不到逐 token 同步
+- **`OpenAIClient.stream()` 没有单元测试**：`URLSession.AsyncBytes` 无法构造，
+  测试只覆盖到 SSE 解析层（见 `Docs/TEST_PLAN.md`）
+- `sendOnDictationComplete` / `confirmBeforeSend` 两个偏好字段目前没有被 UI 读取
+- App Icon 是脚本生成的占位图，上架前需要替换
 
 ## 贡献
 
-请参考 `AGENTS.md` 了解代码贡献指南。
+代码风格与提交流程见 [`Docs/BUILD_GUIDE.md`](Docs/BUILD_GUIDE.md) 与
+[`Docs/MODULE_INTERFACES.md`](Docs/MODULE_INTERFACES.md)（本仓库没有单独的 `AGENTS.md`/`CONTRIBUTING.md`）。

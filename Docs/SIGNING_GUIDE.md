@@ -15,7 +15,8 @@
 - 需要付费 Apple Developer 账号（$99/年）
 - 在 Apple Developer 网站创建 App ID 和描述文件
 - 在 Xcode 中选择 "Automatically manage signing"
-- 上传 TestFlight 后 7 天内有效，之后需要重新上架
+- **TestFlight 构建的有效期是 90 天**：每个上传的构建在 90 天后过期，测试者需要更新到新构建；
+  过期后重新上传即可，不需要「重新上架」
 - 适用于发布
 
 ## 签名配置
@@ -46,16 +47,33 @@
 
 ### 4. 在 Codemagic 中配置
 
-在 Codemagic 控制台 → 项目 → 环境变量 中添加：
+`codemagic.yaml` 的 `release` 工作流用**自动签名**（`CODE_SIGN_STYLE=Automatic` +
+`-allowProvisioningUpdates`），因此需要两样东西：
 
-```
-TEAM_ID=你的 Team ID
-PROVISIONING_PROFILE=描述文件 UUID
-CERTIFICATE_PASSWORD=证书密码
-APPSTORE_API_KEY=API Key
-APPSTORE_KEY_ID=Key ID
-APPSTORE_ISSUER_ID=Issuer ID
-```
+1. 构建机上有可用的分发证书和描述文件 —— 在 Codemagic → 项目 → 代码签名 里配置，
+   然后把 `codemagic.yaml` 中注释掉的 `ios_signing` 段取消注释：
+
+   ```yaml
+   environment:
+     ios_signing:
+       distribution_type: app_store
+       bundle_identifier: com.wristai.app
+   ```
+
+2. 环境变量（Codemagic → 项目 → 环境变量）：
+
+   | 变量 | 用途 | 必需 |
+   |------|------|------|
+   | `TEAM_ID` | Apple Developer Team ID | 是（缺失时工作流会在第一步明确失败） |
+   | `APPSTORE_KEY_ID` | App Store Connect API Key ID | 否，仅上传 TestFlight 时需要 |
+   | `APPSTORE_ISSUER_ID` | Issuer ID | 否，同上 |
+   | `APPSTORE_API_KEY_PATH` | 构建机上 `.p8` 私钥路径 | 否，同上 |
+
+   > 旧版本的 `PROVISIONING_PROFILE` / `CERTIFICATE_PASSWORD` 已不再被 `codemagic.yaml` 读取：
+   > 描述文件由自动签名管理，证书由 Codemagic 的代码签名集成安装。只有在你改回手动签名时才会用到它们。
+
+`exportOptions.plist` 里的 `teamID` 是占位符 `$TEAM_ID`，`xcodebuild` 不会展开它，
+工作流在导出前用 `PlistBuddy` 把真实值写进 `build/exportOptions.plist` 的副本。
 
 ### 5. Watch App 签名
 
@@ -64,19 +82,22 @@ Watch App 和 Watch Complication 都需要单独签名：
 - Watch App: `com.wristai.app.watchkitapp`
 - Watch Complication: `com.wristai.app.watchkitapp.watchcomplication`
 
+两者的 `SKIP_INSTALL` 都是 `YES`：它们作为内嵌内容随 iOS App 一起归档分发。
+**不要单独归档 Watch App**（`watch-build` 工作流只做编译验证），App Store 只接受
+包含 Watch App 的 iOS 归档。
+
 ## 证书管理
 
 ### 导出证书
 
 ```bash
-# 导出证书
+# 查看本机可用的代码签名身份（只能列出，导出需要在「钥匙串访问」里右键证书 → 导出 .p12）
 security find-identity -v -p codesigning
-security find-identity -v -p codesigning -c "Apple Distribution" -p "Your Team ID"
 ```
 
 ### 导入证书
 
-在 Xcode → Preferences → Accounts → Apple ID → Manage Certificates：
+在 Xcode → Settings → Accounts → Apple ID → Manage Certificates：
 
 - 点击 "+" 添加证书
 - 选择证书类型
