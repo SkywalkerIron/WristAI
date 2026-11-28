@@ -244,12 +244,14 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     }
 
     nonisolated public func sessionDidDeactivate(_ session: WCSession) {
+        // `WCSession` is not Sendable, so it must not be captured by the
+        // @MainActor task below ("sending 'session' risks causing data races").
+        // Re-activate here: a deactivated session never comes back on its own,
+        // and without this the watch stops syncing after a pairing change.
+        session.activate()
         Task { @MainActor in
             state = .inactive
             delegate?.watchLink(self, didChangeState: .inactive)
-            // A deactivated session never comes back on its own; without this
-            // re-activation the watch stops syncing after a pairing change.
-            session.activate()
         }
     }
     #endif

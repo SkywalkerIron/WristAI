@@ -150,7 +150,7 @@ final class SyncCoordinatorTests: XCTestCase {
 
         let applied = await waitUntil {
             guard let fetched = try? await chatStore.fetchSession(id: id) else { return false }
-            return fetched?.title == "Remote"
+            return fetched.title == "Remote"
         }
         XCTAssertTrue(applied, "远端 revision 更高的会话应覆盖本地")
     }
