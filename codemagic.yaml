@@ -37,43 +37,57 @@ workflows:
           set -euo pipefail
           cd "$CM_BUILD_DIR"
           xcodebuild -list -project WristAI.xcodeproj
-      - name: "运行单元测试"
+      - name: "编译与测试（汇总全部错误）"
         script: |
-          set -euo pipefail
+          # 一次构建里跑完三个 target：任一失败只记录，最后统一退出，
+          # 这样一次云端构建就能拿到 iOS / watchOS / 测试三边的全部编译错误，
+          # 不用因为"第一个 target 失败就跳过其余"而多烧构建次数。
+          set -uo pipefail
           cd "$CM_BUILD_DIR"
           # 打印可用模拟器，方便定位 "destination not found"
           xcrun simctl list devices available | grep -F "$SIMULATOR_NAME" || true
           mkdir -p build
           rm -rf build/TestResults.xcresult
-          xcodebuild test \
-            -project WristAI.xcodeproj \
-            -scheme "$SCHEME" \
-            -destination "platform=iOS Simulator,name=$SIMULATOR_NAME" \
-            -parallel-testing-enabled NO \
-            -resultBundlePath build/TestResults.xcresult
-        # 手表 target 无法运行单元测试，仅编译验证
-      - name: "编译 iOS App（模拟器，免签名）"
-        script: |
-          set -euo pipefail
-          cd "$CM_BUILD_DIR"
-          xcodebuild build \
-            -project WristAI.xcodeproj \
-            -scheme "$SCHEME" \
-            -destination "generic/platform=iOS Simulator" \
-            -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO \
-            -quiet
-      - name: "编译 Watch App（模拟器，免签名）"
-        script: |
-          set -euo pipefail
-          cd "$CM_BUILD_DIR"
-          xcodebuild build \
-            -project WristAI.xcodeproj \
-            -scheme WristAIWatch \
-            -destination "generic/platform=watchOS Simulator" \
-            -configuration Debug \
-            CODE_SIGNING_ALLOWED=NO \
-            -quiet
+
+          status=0
+          run_step() {
+            local label="$1"
+            shift
+            echo ""
+            echo "===== $label ====="
+            if "$@"; then
+              echo "----- $label: OK -----"
+            else
+              echo "----- $label: FAILED -----"
+              status=1
+            fi
+          }
+
+          run_step "iOS 模拟器编译" \
+            xcodebuild build \
+              -project WristAI.xcodeproj \
+              -scheme "$SCHEME" \
+              -destination "generic/platform=iOS Simulator" \
+              -configuration Debug \
+              CODE_SIGNING_ALLOWED=NO
+
+          run_step "watchOS 模拟器编译" \
+            xcodebuild build \
+              -project WristAI.xcodeproj \
+              -scheme WristAIWatch \
+              -destination "generic/platform=watchOS Simulator" \
+              -configuration Debug \
+              CODE_SIGNING_ALLOWED=NO
+
+          run_step "单元测试" \
+            xcodebuild test \
+              -project WristAI.xcodeproj \
+              -scheme "$SCHEME" \
+              -destination "platform=iOS Simulator,name=$SIMULATOR_NAME" \
+              -parallel-testing-enabled NO \
+              -resultBundlePath build/TestResults.xcresult
+
+          exit $status
     artifacts:
       - $CM_BUILD_DIR/build/TestResults.xcresult
 

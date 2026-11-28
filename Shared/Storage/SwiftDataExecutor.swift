@@ -44,13 +44,18 @@ public actor SwiftDataExecutor {
 
 /// Schema + container factory.
 public enum DataStore {
-    public static let schema = Schema([
-        ChatSessionRecord.self,
-        ChatMessageRecord.self,
-        ProviderRecord.self,
-        ModelRecord.self,
-        AssistantRecord.self
-    ])
+    // `Schema` is a non-Sendable class, so a stored static would trip Swift 6
+    // strict concurrency ("shared mutable state"). Building it on demand keeps
+    // the enum free of global state; the construction is cheap.
+    public static var schema: Schema {
+        Schema([
+            ChatSessionRecord.self,
+            ChatMessageRecord.self,
+            ProviderRecord.self,
+            ModelRecord.self,
+            AssistantRecord.self
+        ])
+    }
 
     public static func makeContainer(inMemory: Bool = false) throws -> ModelContainer {
         let configuration = ModelConfiguration(isStoredInMemoryOnly: inMemory)

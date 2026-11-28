@@ -284,7 +284,12 @@ public struct ChatCompletionRequestDTO: Encodable, Sendable {
     private struct DynamicKey: CodingKey {
         var stringValue: String
         var intValue: Int? { nil }
+
         init(_ value: String) { stringValue = value }
+        // `CodingKey` requires these two failable initializers; the unlabeled
+        // one above stays for call sites that already hold a non-empty key.
+        init?(stringValue: String) { self.init(stringValue) }
+        init?(intValue: Int) { self.init(String(intValue)) }
     }
 }
 
