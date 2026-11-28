@@ -1,0 +1,150 @@
+import SwiftUI
+import Combine
+
+/// Watch management screen: link state, sync status, and settings.
+public struct WatchManagerView: View {
+    @EnvironmentObject private var container: AppContainer
+    @StateObject private var viewModel = WatchManagerViewModel()
+
+    public init() {}
+
+    public var body: some View {
+        List {
+            Section("连接状态") {
+                HStack {
+                    Label("激活", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(viewModel.linkState == .notSupported ? .secondary : .green)
+                    Spacer()
+                    Text(viewModel.stateText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Label("可达", systemImage: "antenna.radiowave.left.and.right")
+                    Spacer()
+                    Text(viewModel.reachabilityText)
+                        .font(.caption)
+                        .foregroundStyle(viewModel.isReachable ? .green : .secondary)
+                }
+                HStack {
+                    Label("已安装", systemImage: "applewatch")
+                    Spacer()
+                    Text(viewModel.installedText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let error = viewModel.lastError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            Section("同步") {
+                HStack {
+                    Label("上次同步", systemImage: "arrow.clockwise")
+                    Spacer()
+                    if let date = viewModel.lastSyncDate {
+                        Text(date, style: .relative)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("从未")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Button("立即同步配置") {
+                    viewModel.syncConfiguration()
+                }
+                Toggle("同步聊天记录", isOn: $viewModel.syncChatHistory)
+                    .onChange(of: viewModel.syncChatHistory) { _, newValue in
+                        container.preferencesStore.update { prefs in prefs.syncChatHistory = newValue }
+                    }
+            }
+
+            Section("手表网络") {
+                Picker("联网模式", selection: $viewModel.networkingMode) {
+                    ForEach(WatchNetworkingMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .onChange(of: viewModel.networkingMode) { _, newValue in
+                    container.preferencesStore.update { prefs in prefs.watchNetworkingMode = newValue }
+                }
+                Text("直连模式下手表自行请求 API；中继模式通过 iPhone 转发，仅当手机可达时可用。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("手表")
+        .onAppear {
+            viewModel.configure(with: container)
+            viewModel.refresh()
+        }
+    }
+}
+
+@MainActor
+public final class WatchManagerViewModel: ObservableObject {
+    @Published var linkState: WatchLinkState = .inactive
+    @Published var lastError: String?
+    @Published var lastSyncDate: Date?
+    @Published var syncChatHistory = true
+    @Published var networkingMode: WatchNetworkingMode = .direct
+
+    private var container: AppContainer?
+    private var cancellables = Set<AnyCancellable>()
+
+    public func configure(with container: AppContainer) {
+        self.container = container
+        syncChatHistory = container.preferencesStore.preferences.syncChatHistory
+        networkingMode = container.preferencesStore.preferences.watchNetworkingMode
+
+        if let link = container.watchLink as? WatchLink {
+            link.$state.sink { [weak self] state in
+                self?.linkState = state
+            }.store(in: &cancellables)
+            link.$lastError.sink { [weak self] error in
+                self?.lastError = error
+            }.store(in: &cancellables)
+            link.$lastSyncDate.sink { [weak self] date in
+                self?.lastSyncDate = date
+            }.store(in: &cancellables)
+        }
+    }
+
+    public func refresh() {
+        // Trigger a state publish.
+        container?.watchLink.activate()
+    }
+
+    public func syncConfiguration() {
+        container?.syncCoordinator.pushConfiguration()
+    }
+
+    public var stateText: String {
+        switch linkState {
+        case .notSupported: return "不支持"
+        case .inactive: return "未激活"
+        case .activated: return "已激活"
+        }
+    }
+
+    public var reachabilityText: String {
+        switch linkState {
+        case .activated(let reachable, _): return reachable ? "可达" : "不可达"
+        default: return "—"
+        }
+    }
+
+    public var isReachable: Bool {
+        linkState.isReachable
+    }
+
+    public var installedText: String {
+        switch linkState {
+        case .activated(_, let installed): return installed ? "已安装" : "未安装"
+        default: return "—"
+        }
+    }
+}
