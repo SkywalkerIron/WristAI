@@ -1,0 +1,166 @@
+name: WristAI
+options:
+  bundleIdPrefix: com.wristai
+  generateEmptyDirs: false
+
+targets:
+  WristAI:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: iOS
+      - path: Shared
+    resources:
+      - path: iOS/Resources
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: WristAI
+        CFBundleIdentifier: com.wristai.app
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
+        NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
+        UIRequiresFullScreen: true
+        UILaunchScreen:
+          UIColorName: AccentColor
+    entitlements:
+      path: iOS/WristAI.entitlements
+      properties:
+        com.apple.developer.watchkit: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        WATCHOS_DEPLOYMENT_TARGET: "11.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ENABLE_TESTING: YES
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - target: WristAIWatch
+      - target: WristAIWatchComplication
+
+  WristAIWatch:
+    type: application
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: WatchOS
+      - path: Shared
+    resources:
+      - path: WatchOS/Resources
+    info:
+      path: WatchOS/Info.plist
+      properties:
+        CFBundleDisplayName: WristAI
+        CFBundleIdentifier: com.wristai.app.watchkitapp
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
+        NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
+        WKRunsIndependentlyOfCompanionApp: true
+        WKWatchOnly: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.watchkitapp
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "4"
+        WATCHOS_DEPLOYMENT_TARGET: "11.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - target: WristAIWatchComplication
+
+  WristAIWatchComplication:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "11.0"
+    sources:
+      - path: WatchWidgets
+      - path: Shared
+    info:
+      path: WatchWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: WristAI Complication
+        CFBundleIdentifier: com.wristai.app.watchkitapp.watchcomplication
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+        NSExtension:
+          NSExtensionAttributes:
+            NSExtensionPointIdentifier: com.apple.watchkit.extension.widget
+            NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).WatchComplication"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.watchkitapp.watchcomplication
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "4"
+        WATCHOS_DEPLOYMENT_TARGET: "11.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+
+  WristAITests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: Tests
+      - path: Shared
+    info:
+      path: Tests/Info.plist
+      properties:
+        CFBundleDisplayName: WristAITests
+        CFBundleIdentifier: com.wristai.app.tests
+        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.wristai.app.tests
+        SWIFT_VERSION: "6.0"
+        SWIFT_STRICT_CONCURRENCY: complete
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "18.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - target: WristAI
+
+schemes:
+  WristAI:
+    build:
+      targets:
+        WristAI: all
+        WristAIWatch: all
+        WristAIWatchComplication: all
+    test:
+      targets:
+        WristAITests
+    run:
+      config: Debug
+      device: "iPhone 16"
+    archive:
+      config: Release
+
+  WristAIWatch:
+    build:
+      targets:
+        WristAIWatch: all
+        WristAIWatchComplication: all
+    run:
+      config: Debug
+      device: "Apple Watch Series 10 (46mm)"
+    archive:
+      config: Release

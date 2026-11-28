@@ -1,0 +1,117 @@
+workflows:
+  validate:
+    name: "验证构建"
+    triggering:
+      events: []
+      # 仅手动触发，不会自动构建
+    scripts:
+      - name: "安装 XcodeGen"
+        script: |
+          brew install xcodegen
+          xcodegen --version
+      - name: "生成 Xcode 工程"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodegen generate --project . --spec project.yml
+      - name: "运行单元测试"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodegen generate --project . --spec project.yml
+          xcodebuild test \
+            -scheme WristAI \
+            -destination "platform=iOS Simulator,name=iPhone 16" \
+            -parallel-testing-enabled NO
+        # 手表 target 无法运行单元测试，仅编译验证
+      - name: "编译 iOS App"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodebuild build \
+            -scheme WristAI \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -quiet
+      - name: "编译 Watch App"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodebuild build \
+            -scheme WristAIWatch \
+            -destination "generic/platform=watchOS" \
+            -configuration Release \
+            -quiet
+      - name: "检查工程一致性"
+        script: |
+          cd $CM_BUILD_DIR
+          echo "检查 target 和 scheme 是否匹配..."
+          xcodebuild -list
+          echo "检查完成"
+
+  release:
+    name: "发布构建"
+    triggering:
+      events: []
+      # 仅手动触发，不会自动构建
+    environment:
+      # 签名配置 - 需要在 Codemagic 控制台填入
+      # CERTIFICATE_PASSWORD: $CERTIFICATE_PASSWORD
+      # PROVISIONING_PROFILE: $PROVISIONING_PROFILE
+      # TEAM_ID: $TEAM_ID
+      # APPSTORE_API_KEY: $APPSTORE_API_KEY
+      # APPSTORE_KEY_ID: $APPSTORE_KEY_ID
+      # APPSTORE_ISSUER_ID: $APPSTORE_ISSUER_ID
+    scripts:
+      - name: "安装 XcodeGen"
+        script: |
+          brew install xcodegen
+      - name: "生成 Xcode 工程"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodegen generate --project . --spec project.yml
+      - name: "设置构建版本"
+        script: |
+          cd $CM_BUILD_DIR
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$CM_BUILD_NUMBER\"/" project.yml
+          xcodegen generate --project . --spec project.yml
+      - name: "归档 iOS + Watch App"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodebuild archive \
+            -scheme WristAI \
+            -archivePath $CM_BUILD_DIR/build/WristAI.xcarchive \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM=$TEAM_ID \
+            PROVISIONING_PROFILE_SPECIFIER=$PROVISIONING_PROFILE
+      - name: "导出 IPA"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodebuild -exportArchive \
+            -archivePath $CM_BUILD_DIR/build/WristAI.xcarchive \
+            -exportPath $CM_BUILD_DIR/build \
+            -exportOptionsPlist $CM_BUILD_DIR/exportOptions.plist
+    artifacts:
+      - $CM_BUILD_DIR/build/*.ipa
+      - $CM_BUILD_DIR/build/*.app.dSYM.zip
+
+  watch-archive:
+    name: "手表单独归档"
+    triggering:
+      events: []
+      # 仅手动触发，不会自动构建
+    scripts:
+      - name: "安装 XcodeGen"
+        script: brew install xcodegen
+      - name: "生成工程"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodegen generate --project . --spec project.yml
+      - name: "归档 Watch App"
+        script: |
+          cd $CM_BUILD_DIR
+          xcodebuild archive \
+            -scheme WristAIWatch \
+            -archivePath $CM_BUILD_DIR/build/WristAIWatch.xcarchive \
+            -destination "generic/platform=watchOS" \
+            -configuration Release \
+            CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM=$TEAM_ID

@@ -1,0 +1,28 @@
+# Xcode
+.DS_Store
+*.xcuserstate
+*.xcworkspace
+*.xcodeproj
+build/
+DerivedData/
+*.ipa
+*.dSYM.zip
+
+# Swift
+.swiftpm
+.build/
+
+# Secrets
+*.key
+*.pem
+*.p12
+.env
+secrets.json
+
+# Codemagic
+.codemagic/
+
+# Temporary
+*.tmp
+*.temp
+~*
