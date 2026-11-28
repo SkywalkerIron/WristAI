@@ -58,7 +58,11 @@ public struct BaseURLNormalizer: Sendable {
     /// instead of silently falling back to the base URL (which would send the
     /// request to the wrong path).
     public func endpointURL(for endpoint: Endpoint) throws -> URL {
-        let basePath = url.percentEncodedPath
+        // `URL` has no `percentEncodedPath`; that property lives on
+        // `URLComponents`, so read it back through a fresh parse and fall back
+        // to the decoded path only if the URL cannot be decomposed.
+        let basePath = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath
+            ?? url.path
 
         // A pasted full endpoint should not get another version/path suffix.
         if endpoint == .chatCompletions && basePath.hasSuffix("/chat/completions") { return url }
