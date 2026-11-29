@@ -1,6 +1,27 @@
-# WristAI v2 开发报告
+# WristAI 开发报告
 
-项目位于 `/home/skywalkeriron/WristAI`，GitHub 分支为 `origin/master`。开发与验证工作均在本任务内完成。
+开发和构建使用 GitHub 的 `origin/master`。
+
+## v2.1 定向修复
+
+- **API Key 可选。** 保存、测试连接、拉取模型和聊天都允许无鉴权。发送无鉴权请求时省略 `Authorization`。同一 origin 编辑时留空保留原 Key，点「清除 Key」并保存后移除；域名、协议或端口发生变更时按无鉴权处理，除非输入新 Key。无 Key 的 401 和 403 会引导填写 Key，有 Key 的 401 提示凭证无效。两端同步配置时仅通过实时消息传输非空 Key，清除状态随配置同步。
+- **局域网 HTTP。** 两个工程的 iPhone 和 Watch target 都声明本地网络用途及 `NSAllowsLocalNetworking`。字面 IP 地址使用限定网段的 ATS 例外。应用只允许本地名称、私有 IPv4、loopback 和 link-local 使用明文 HTTP，公网地址要求 HTTPS，系统 TLS 校验照常。连接局域网失败时会显示本地网络设置路径。 [Apple ATS 文档](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsallowslocalnetworking) · [IP 网段例外](https://developer.apple.com/documentation/bundleresources/information-property-list/nsapptransportsecurity/nsexceptiondomains)
+- **语音与文字独立。** iPhone 用 Speech 框架识别并更新可编辑草稿，优先在设备上识别，设备或语言不支持时可由 Apple 在线识别。停止、离开对话、后台和音频中断都会释放麦克风。Apple Watch 使用系统输入，首页主按钮随默认方式切换，对话页保留两个入口。新配置默认启用语音入口，听写完成后先编辑。旧配置保留已保存的发送偏好。直接发送与发送前确认独立于自动朗读。 [Apple 设备端语音识别文档](https://developer.apple.com/documentation/speech/sfspeechrecognitionrequest/requiresondevicerecognition)
+
+### 真机待验证
+
+iPhone 首次本地网络、麦克风和语音识别权限，设备端识别与 Apple 在线回退，音频中断和后台清理。配对 Watch 的局域网直连和路由，系统听写与键盘选择，实际 WatchConnectivity 和侧载安装也需要真机验证。 [已知限制](KNOWN_ISSUES.md)
+
+### v2.1 云端构建记录
+
+| Build ID | 工作流 | Commit | 结果 |
+| --- | --- | --- | --- |
+| `6b0b9f479491bc104972fa8d` | `validate` #19 | `496e43a` | iOS、watchOS 编译通过；121 个单元测试，0 失败 |
+| `6b0ba04c9491bc104972fab3` | `ipa-sideload` #4 | `496e43a` | 免签名 IPA 归档成功 |
+
+IPA：`WristAI-v2.1-unsigned.ipa`，2,549,469 字节，SHA-256 `468e9fabed82966d628f75267ac7abb27b7578e00602e6b8caf4bcaedfba173e`。包内 `Payload/WristAI.app/Watch/WristAIWatch.app` 存在，iPhone / Watch bundle id 分别为 `com.skywalkeriron.wristai` / `com.skywalkeriron.wristai.watch`，最低系统版本 18.0 / 11.0。
+
+## v2 历史记录
 
 ## 旧版不能完成首次提问的证据
 
