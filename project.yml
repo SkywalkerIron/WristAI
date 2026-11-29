@@ -19,6 +19,24 @@ targets:
       properties:
         CFBundleDisplayName: WristAI
         CFBundleIdentifier: com.skywalkeriron.wristai
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            "10.0.0.0/8":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "172.16.0.0/12":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "192.168.0.0/16":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "127.0.0.0/8":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "169.254.0.0/16":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "::1":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "fe80::/10":
+              NSExceptionAllowsInsecureHTTPLoads: true
+        NSLocalNetworkUsageDescription: "连接局域网内的 AI 服务（如 Ollama、LM Studio、自建网关）需要使用本地网络。"
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         LSRequiresIPhoneOS: true
@@ -75,6 +93,24 @@ targets:
       properties:
         CFBundleDisplayName: WristAI
         CFBundleIdentifier: com.skywalkeriron.wristai.watch
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            "10.0.0.0/8":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "172.16.0.0/12":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "192.168.0.0/16":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "127.0.0.0/8":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "169.254.0.0/16":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "::1":
+              NSExceptionAllowsInsecureHTTPLoads: true
+            "fe80::/10":
+              NSExceptionAllowsInsecureHTTPLoads: true
+        NSLocalNetworkUsageDescription: "连接局域网内的 AI 服务（如 Ollama、LM Studio、自建网关）需要使用本地网络。"
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         # `WKApplication` marks this bundle as a watchOS app (not an extension);

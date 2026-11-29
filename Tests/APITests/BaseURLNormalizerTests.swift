@@ -46,14 +46,43 @@ final class BaseURLNormalizerTests: XCTestCase {
         XCTAssertNil(BaseURLNormalizer(""))
     }
 
-    func testRejectsPlainHTTPIncludingSavedProviders() throws {
-        for address in ["http://example.com", "http://localhost:1234", "http://127.0.0.1:8080"] {
+    func testRejectsPublicPlainHTTPIncludingSavedProviders() throws {
+        for address in [
+            "http://example.com", "http://8.8.8.8", "http://172.32.0.1",
+            "http://172.15.0.1", "http://192.169.0.1", "http://[2001:db8::1]", "http://localhost.example"
+        ] {
             XCTAssertThrowsError(try BaseURLNormalizer.validate(address).get()) {
                 XCTAssertEqual($0 as? APIError, .insecureEndpoint)
             }
             let savedURL = try XCTUnwrap(URL(string: address))
             XCTAssertThrowsError(try BaseURLNormalizer(url: savedURL).endpointURL(for: .chatCompletions))
         }
+    }
+
+    func testLocalPlainHTTPPreservesHostPortAndVersion() throws {
+        let roots = [
+            "http://192.168.1.10:11434", "http://192.168.1.10:11434/v1",
+            "http://10.0.0.5:8000/v1", "http://172.20.0.1:8080",
+            "http://localhost:1234/v1", "http://mac.local:8080/v1",
+            "http://127.0.0.2:1234", "http://169.254.1.2:1234",
+            "http://[::1]:1234", "http://[fe80::1]:1234/v1"
+        ]
+        for root in roots {
+            let url = try BaseURLNormalizer.validate(root + "/").get()
+            XCTAssertEqual(url.absoluteString, root)
+            let prefix = root.hasSuffix("/v1") ? root : root + "/v1"
+            let normalizer = BaseURLNormalizer(url: url)
+            XCTAssertEqual(try normalizer.endpointURL(for: .models).absoluteString, prefix + "/models")
+            XCTAssertEqual(try normalizer.endpointURL(for: .chatCompletions).absoluteString, prefix + "/chat/completions")
+        }
+    }
+
+    func testLocalConnectionFailurePointsToPrivacySettings() throws {
+        let url = try XCTUnwrap(URL(string: "http://192.168.1.10:11434"))
+        let failure = APIError.from(URLError(.notConnectedToInternet), endpoint: url)
+        XCTAssertEqual(failure, .localNetworkUnavailable)
+        XCTAssertTrue(failure.errorDescription.contains("设置 → 隐私与安全性 → 本地网络"))
+        XCTAssertEqual(APIError.from(URLError(.timedOut), endpoint: url), .localNetworkUnavailable)
     }
 
     func testRejectsCredentialsAndQueryStringsInBaseURL() {

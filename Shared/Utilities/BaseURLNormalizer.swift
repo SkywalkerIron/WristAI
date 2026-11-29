@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Normalises user supplied base URLs and builds endpoint URLs.
 ///
@@ -133,13 +134,42 @@ public struct BaseURLNormalizer: Sendable {
         guard let normalized = BaseURLNormalizer(raw) else {
             return .failure(.invalidURL)
         }
-        guard normalized.url.scheme?.lowercased() == "https" else {
-            return .failure(.insecureEndpoint)
-        }
         guard let components = URLComponents(url: normalized.url, resolvingAgainstBaseURL: false),
+              let host = components.host, !host.isEmpty,
               components.user == nil, components.password == nil, components.query == nil else {
             return .failure(.invalidURL)
         }
+        if components.scheme?.lowercased() == "http", !isLocalHost(host) {
+            return .failure(.insecureEndpoint)
+        }
         return .success(normalized.url)
+    }
+
+    /// Allows local names and literal private, loopback, or link-local addresses.
+    public static func isLocalHost(_ host: String) -> Bool {
+        let host = host.lowercased()
+        guard !host.contains("\0") else { return false }
+        let name = host.hasSuffix(".") ? String(host.dropLast()) : host
+        if name == "localhost" || (name.hasSuffix(".local") && name.count > ".local".count) {
+            return true
+        }
+
+        var bytes = [UInt8](repeating: 0, count: 16)
+        if bytes.withUnsafeMutableBytes({ inet_pton(AF_INET, host, $0.baseAddress) }) == 1 {
+            switch (bytes[0], bytes[1]) {
+            case (10, _), (127, _), (172, 16...31), (192, 168), (169, 254):
+                return true
+            default:
+                return false
+            }
+        }
+
+        let literal = host.hasPrefix("[") && host.hasSuffix("]") ? host.dropFirst().dropLast() : host[...]
+        let address = String(literal.prefix(while: { $0 != "%" }))
+        guard bytes.withUnsafeMutableBytes({ inet_pton(AF_INET6, address, $0.baseAddress) }) == 1 else {
+            return false
+        }
+        return (bytes.dropLast().allSatisfy { $0 == 0 } && bytes.last == 1)
+            || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80)
     }
 }

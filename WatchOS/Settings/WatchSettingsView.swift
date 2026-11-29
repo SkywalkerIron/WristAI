@@ -166,7 +166,7 @@ struct WatchServiceEditor: View {
         Form {
             Section {
                 TextField("名称", text: $name)
-                TextField("HTTPS 地址", text: $baseURL)
+                TextField("服务地址", text: $baseURL)
                 SecureField("API Key（可选）", text: $apiKey)
                 if let provider {
                     if case .success(let url) = BaseURLNormalizer.validate(baseURL),

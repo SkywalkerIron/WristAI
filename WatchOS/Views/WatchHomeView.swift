@@ -38,7 +38,7 @@ struct WatchHomeView: View {
                         VStack(spacing: AppSpacing.s) {
                             Label("先配置 API 服务", systemImage: "server.rack")
                                 .font(.headline)
-                            Text(configurationError ?? "填写 HTTPS 地址、API Key 和模型 ID，即可用手表提问。")
+                            Text(configurationError ?? "填写服务地址和模型 ID，即可用手表提问。API Key 可选。")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                             Button("手动配置") { sheet = .services }

@@ -15,6 +15,7 @@ public enum APIError: Error, Equatable, Sendable {
     case rateLimited
     case insufficientQuota
     case network(String)
+    case localNetworkUnavailable
     case timeout
     case cancelled
     case decodingFailed(String)
@@ -32,7 +33,7 @@ public enum APIError: Error, Equatable, Sendable {
         case .invalidURL:
             return "API 地址格式不正确。请填写不含账号、密码或查询参数的 Base URL。"
         case .insecureEndpoint:
-            return "API 地址需要使用 HTTPS。请在服务设置中填写支持 HTTPS 的地址后重试。"
+            return "公网地址请使用 https://"
         case .missingAPIKey:
             return "该服务需要 API Key，请在服务设置里填写"
         case .invalidResponse:
@@ -54,6 +55,8 @@ public enum APIError: Error, Equatable, Sendable {
             return "账户余额或额度不足"
         case .network(let detail):
             return "网络连接失败：\(detail)"
+        case .localNetworkUnavailable:
+            return "无法连接局域网服务。请在设置 → 隐私与安全性 → 本地网络中允许 WristAI，并检查服务地址和设备网络。"
         case .timeout:
             return "请求超时"
         case .cancelled:
@@ -205,6 +208,17 @@ public enum APIError: Error, Equatable, Sendable {
         #endif
     }
 
+    static func from(_ error: Error, endpoint: URL?) -> APIError {
+        let mapped = from(error)
+        guard let host = endpoint?.host, BaseURLNormalizer.isLocalHost(host) else { return mapped }
+        switch mapped {
+        case .network, .timeout:
+            return .localNetworkUnavailable
+        default:
+            return mapped
+        }
+    }
+
     private static func trimmed(_ body: String?) -> String? {
         guard let body else { return nil }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -245,6 +259,7 @@ extension APIError: CustomNSError {
         case .rateLimited: return 9
         case .insufficientQuota: return 10
         case .network: return 11
+        case .localNetworkUnavailable: return 21
         case .timeout: return 12
         case .cancelled: return 13
         case .decodingFailed: return 14

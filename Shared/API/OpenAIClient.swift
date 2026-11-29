@@ -202,10 +202,11 @@ public struct OpenAIClient: AIChatProviding {
                 } catch is CancellationError {
                     continuation.finish(throwing: APIError.cancelled)
                 } catch let error as APIError {
-                    logger.error("stream failed: \(error.errorDescription)")
-                    continuation.finish(throwing: error)
+                    let mapped = APIError.from(error, endpoint: request.provider.baseURL)
+                    logger.error("stream failed: \(mapped.errorDescription)")
+                    continuation.finish(throwing: mapped)
                 } catch {
-                    let mapped = APIError.from(error)
+                    let mapped = APIError.from(error, endpoint: request.provider.baseURL)
                     logger.error("stream failed: \(mapped.errorDescription)")
                     continuation.finish(throwing: mapped)
                 }
@@ -350,7 +351,9 @@ public struct OpenAIClient: AIChatProviding {
             } catch {
                 let mapped = APIError.from(error)
                 lastError = mapped
-                guard mapped.isRetryable, attempt < attempts - 1 else { throw mapped }
+                guard mapped.isRetryable, attempt < attempts - 1 else {
+                    throw APIError.from(mapped, endpoint: request.url)
+                }
                 // Cancellation must not be swallowed by the backoff sleep.
                 do {
                     try await Task.sleep(for: .milliseconds(300 * (attempt + 1)))
