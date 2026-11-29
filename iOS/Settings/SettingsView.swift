@@ -53,27 +53,7 @@ public struct SettingsView: View {
                     }
                 }
 
-                Section("输入") {
-                    Picker("默认输入方式", selection: Binding(
-                        get: { preferences.preferences.defaultInputMode },
-                        set: { mode in
-                            preferences.update { $0.defaultInputMode = mode }
-                            lastInputMode = ""
-                        }
-                    )) {
-                        ForEach(InputMode.allCases, id: \.self) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    Toggle("听写后直接发送", isOn: inputSetting(\.sendOnDictationComplete))
-                    Text("关闭时，听写文字留在输入框，可编辑后再点发送。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Toggle("发送前确认", isOn: inputSetting(\.confirmBeforeSend))
-                    Text("开启后，每条消息在发送前都需要确认。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text("支持时在设备上识别语音。设备或语言不支持本地识别时，Apple 可能在线处理音频。")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                inputSettings
 
                 Section("语音播报") {
                     Toggle("启用朗读", isOn: $viewModel.voiceEnabled)
@@ -224,7 +204,8 @@ public struct SettingsView: View {
                     NavigationLink("隐私说明") {
                         List {
                             Text("对话和服务配置保存在本机。API Key 保存在钥匙串。提问时，所选服务接收消息和认证信息。")
-                            Text("使用系统听写时，音频由系统处理。启用手表历史同步后，已完成的聊天会发给已配对设备。")
+                            Text("语音输入优先在设备上识别。设备或语言不支持时，Apple 可能在线处理音频。WristAI 不保存录音文件，也不把音频发到自建服务器。")
+                            Text("启用手表历史同步后，已完成的聊天会发给已配对设备。")
                             Text("手动导出的聊天包含完整记录。仅在你选择分享或保存时离开 App。")
                         }
                         .navigationTitle("隐私")
@@ -258,6 +239,37 @@ public struct SettingsView: View {
             }
         }
     }
+
+    private var inputSettings: some View {
+        Section("输入") {
+            Picker("默认输入方式", selection: Binding(
+                get: { preferences.preferences.defaultInputMode },
+                set: { mode in
+                    preferences.update { $0.defaultInputMode = mode }
+                    lastInputMode = ""
+                }
+            )) {
+                ForEach(InputMode.allCases, id: \.self) { mode in
+                    Text(mode.displayName).tag(mode)
+                }
+            }
+            Toggle("听写后直接发送", isOn: inputSetting(\.sendOnDictationComplete))
+            Text("关闭时，听写文字留在输入框，可编辑后再点发送。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("发送前确认", isOn: inputSetting(\.confirmBeforeSend))
+            Text("开启后，每条消息在发送前都需要确认。")
+                .font(.footnote).foregroundStyle(.secondary)
+            Text("支持时在设备上识别语音。设备或语言不支持本地识别时，Apple 可能在线处理音频。")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func inputSetting(_ path: WritableKeyPath<UserPreferences, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { preferences.preferences[keyPath: path] },
+            set: { value in preferences.update { $0[keyPath: path] = value } }
+        )
+    }
 }
 
 /// Wraps an exported file so it can drive `.sheet(item:)`.
@@ -279,12 +291,6 @@ struct ActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
-    private func inputSetting(_ path: WritableKeyPath<UserPreferences, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { preferences.preferences[keyPath: path] },
-            set: { value in preferences.update { $0[keyPath: path] = value } }
-        )
-    }
 }
 
 @MainActor
