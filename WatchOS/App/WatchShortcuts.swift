@@ -49,13 +49,13 @@ struct WristAIShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: StartVoiceChatIntent(),
-            phrases: ["用 \\(.applicationName) 语音提问", "Start a voice chat with \\(.applicationName)"],
+            phrases: ["用 \(.applicationName) 语音提问", "Start a voice chat with \(.applicationName)"],
             shortTitle: "语音提问",
             systemImageName: "mic.fill"
         )
         AppShortcut(
             intent: NewChatIntent(),
-            phrases: ["在 \\(.applicationName) 新建对话", "Start a new chat with \\(.applicationName)"],
+            phrases: ["在 \(.applicationName) 新建对话", "Start a new chat with \(.applicationName)"],
             shortTitle: "新建对话",
             systemImageName: "plus.bubble"
         )
