@@ -88,15 +88,16 @@
 
 | 模块 | 职责 |
 |------|------|
-| App | 手表 App 入口、依赖注入 |
+| App | 手表 App 入口、依赖注入、App Intents 快捷指令 |
 | Views | 主界面（语音按钮、模型选择、历史记录） |
+| Settings | 本地服务配置、同步和语音偏好 |
+| Chat / Voice | 对话和流式朗读、系统输入与确认 |
 
 ### WatchWidgets 层
 
 | 模块 | 职责 |
 |------|------|
-| WatchComplication | 表盘复杂功能 |
-| AppIntents | 快捷操作（开始语音对话、新建对话） |
+| WatchComplication | 表盘和智能叠放的语音快捷入口 |
 
 ## 数据流
 
@@ -116,18 +117,15 @@
 ### 同步流程
 
 ```
-iPhone: SyncCoordinator.pushConfiguration()
-  → SyncEnvelope (configuration)
-  → WatchLink.send() (updateApplicationContext)
-  → Watch: WatchLink.didReceiveApplicationContext
-  → SyncCoordinator.applyConfiguration()
-  → 保存到本地 SwiftData + Keychain
+SyncCoordinator.pushConfiguration()
+  → 可达时发送配置，等待接收端保存确认
+  → 从 Keychain 读取各服务凭证并逐一进行实时确认
+  → 不可达时只把配置交给 updateApplicationContext
 
-iPhone: SyncCoordinator.pushChatHistory()
-  → SyncEnvelope (chatHistory, 分块)
-  → WatchLink.send()
-  → Watch: applyChat()
-  → 保存到本地 SwiftData
+SyncCoordinator.pushChatChanges()
+  → 携带已完成消息、会话信息及可选删除记录
+  → transferUserInfo 排队发送
+  → 根据会话版本、日期、消息 UUID 与删除记录合并
 ```
 
 ## 并发模型
@@ -147,5 +145,5 @@ iPhone: SyncCoordinator.pushChatHistory()
 
 - **iPhone App** 依赖: Shared 层所有模块
 - **Watch App** 依赖: Shared 层所有模块
-- **Watch Widget** 依赖: Shared 层 (Models, Utilities, DesignSystem)
+- **Watch Widget** 使用 WidgetKit 与 SwiftUI，通过 URL 打开 Watch App
 - **Tests** 依赖: Shared 层所有模块

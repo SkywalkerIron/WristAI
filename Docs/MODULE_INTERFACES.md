@@ -46,6 +46,7 @@ public struct AIModel: Identifiable, Codable, Hashable, Sendable {
     public var isManual: Bool
     public var addedAt: Date
     public var lastSeenAt: Date?
+    public var modifiedAt: Date?
 }
 ```
 
@@ -133,6 +134,7 @@ public struct VoiceSettings: Codable, Hashable, Sendable {
 ```swift
 public struct UserPreferences: Codable, Hashable, Sendable {
     public var defaultModelID: ModelIdentifier?
+    public var watchDefaultModelID: ModelIdentifier?
     public var defaultAssistantID: UUID?
     public var appearance: AppearanceMode
     public var maxContextMessages: Int
@@ -141,7 +143,6 @@ public struct UserPreferences: Codable, Hashable, Sendable {
     public var sendOnDictationComplete: Bool
     public var confirmBeforeSend: Bool
     public var syncChatHistory: Bool
-    public var watchNetworkingMode: WatchNetworkingMode
     public var streamByDefault: Bool
     public var showTimestamps: Bool
     public var hapticsEnabled: Bool
@@ -170,6 +171,7 @@ public protocol ChatStore: Sendable {
     func createSession(_ session: ChatSession) async throws
     func updateSession(_ session: ChatSession) async throws
     func deleteSession(id: UUID) async throws
+    func fetchDeletedSessionIDs() async throws -> Set<UUID>
     func fetchSessions() async throws -> [ChatSession]
     func fetchSession(id: UUID) async throws -> ChatSession?
     func appendMessage(_ message: ChatMessage) async throws
@@ -188,6 +190,7 @@ public protocol ChatStore: Sendable {
 public protocol ConfigurationStore: Sendable {
     func fetchProviders() async throws -> [APIProvider]
     func saveProvider(_ provider: APIProvider) async throws
+    func saveService(_ provider: APIProvider, models: [AIModel]) async throws
     func deleteProvider(id: UUID) async throws
     func fetchModels() async throws -> [AIModel]
     func saveModels(_ models: [AIModel]) async throws
@@ -226,6 +229,9 @@ public protocol SpeechSynthesizing: AnyObject, Sendable {
 ```
 
 ### SpeechRecognizing
+
+为将来的独立语音服务保留。当前输入由 iOS 键盘和 watchOS 系统文本输入负责。
+
 ```swift
 public protocol SpeechRecognizing: AnyObject {
     var isAvailable: Bool { get }
@@ -292,6 +298,12 @@ public enum SyncCodec {
 ```swift
 public final class ChatService: Sendable {
     public func turn(_ request: TurnRequest) -> AsyncThrowingStream<ChatEvent, Error>
+    public func beginTurn(_ request: TurnRequest) -> ChatTurn
+}
+
+public struct ChatTurn: Sendable {
+    public let events: AsyncThrowingStream<ChatEvent, Error>
+    public func stop()
 }
 
 public struct TurnRequest: Sendable {
@@ -340,9 +352,14 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     @Published public private(set) var dataVersion: Int = 0
     @Published public private(set) var lastSyncAt: Date?
     @Published public private(set) var pendingSync: Bool = false
+    @Published public private(set) var lastConfigurationConfirmedAt: Date?
+    @Published public private(set) var lastConfigurationError: String?
 
     public func pushConfiguration()
     public func pushChatHistory()
+    public func pushChatChanges(sessionID: UUID, since date: Date)
+    public func pushUpdatedSession(_ session: ChatSession)
+    public func pushDeletedSession(id: UUID)
     public func watchLink(_ link: any WatchLinking, didReceive envelope: SyncEnvelope)
 }
 ```
@@ -397,9 +414,7 @@ public final class SpeechCoordinator: Sendable {
 ```swift
 public actor SpeechQueue {
     public var count: Int
-    public var isSpeaking: Bool
-    public var currentIdentifier: String?
-    public var onStateChange: (@Sendable (String?) -> Void)?
+    public func playbackStates() -> AsyncStream<Bool>
     public func enqueue(_ request: SpeechRequest) -> String
     public func clear()
     public func complete(identifier: String)

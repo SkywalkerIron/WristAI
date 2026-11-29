@@ -1,140 +1,32 @@
-# WristAI 签名指南
+# WristAI 签名与安装
 
-## 签名类型
+## SideStore 装 iPhone
 
-### 免费签名（7 天有效期）
+SideStore 官方文档给出 iPhone 安装、刷新和设备配对步骤，未承诺能部署嵌套的 watchOS App。IPA 结构正确只说明 Watch bundle 已归档。Apple Watch 还需要匹配本机的描述文件、Watch 签名以及彼此匹配的 iPhone 和 Watch bundle ID。WatchBridge 和专门的 iLoader 分支实现了额外的 Watch 安装流程。工具作者的设备验证不能替代 WristAI 的侧载验证。若 iPhone 安装后 Watch App 未出现，走下节 Xcode 安装。iPhone 功能可以独立使用。 [SideStore 安装](https://docs.sidestore.io/docs/installation/install.html) · [WatchBridge 上游项目](https://github.com/AdminZachary/WatchBridge)
 
-- 使用 Xcode 登录 Apple ID
-- 选择 "Personal Team"
-- 可以编译和真机安装
-- 7 天后自动过期，需要重新编译
-- 适用于开发和测试
+1. 按 SideStore 文档完成 iPhone 上的信任、Developer Mode 和 LocalDevVPN 配置。
+2. 打开 SideStore 的「My Apps」，用「+」选择 `WristAI-v2-unsigned.ipa`，由工具使用你的 Apple Account 签名并安装。
+3. 在「My Apps」观察剩余天数。到期前连接 LocalDevVPN，点 WristAI 旁的天数刷新签名，或使用「Refresh All」。同时刷新 SideStore。如果 SideStore 已过期，按官方安装流程恢复 SideStore 后再刷新 WristAI。 [SideStore 续签说明](https://docs.sidestore.io/docs/faq.html) · [LocalDevVPN 要求](https://docs.sidestore.io/docs/installation/prerequisites.html)
 
-### 正式签名（Apple Developer Program）
+## 用 Xcode 与免费 Apple Account 安装 Watch
 
-- 需要付费 Apple Developer 账号（$99/年）
-- 在 Apple Developer 网站创建 App ID 和描述文件
-- 在 Xcode 中选择 "Automatically manage signing"
-- **TestFlight 构建的有效期是 90 天**：每个上传的构建在 90 天后过期，测试者需要更新到新构建；
-  过期后重新上传即可，不需要「重新上架」
-- 适用于发布
+1. 在 Mac 安装支持两台设备系统版本的 Xcode，把手表配对到 iPhone，将 iPhone 用 USB 连到 Mac。在 Xcode 的设备窗口识别配对手表。根据提示在 iPhone 和 Watch 启用「设置 → 隐私与安全性 → 开发者模式」，重启后在两台设备上确认。 [Apple 开发者模式](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) · [Apple 设备管理](https://developer.apple.com/documentation/Xcode/managing-your-simulated-and-physical-devices-in-device-hub)
+2. 在 Xcode 的 Accounts 中登录 Apple Account。先使用两 target 工程降低临时 App ID 消耗。执行：
 
-## 签名配置
-
-### 1. 创建 App ID
-
-在 Apple Developer 网站 → Certificates, Identifiers & Profiles → Identifiers：
-
-- iPhone App: `com.wristai.app`
-- Watch App: `com.wristai.app.watchkitapp`
-- Watch Complication: `com.wristai.app.watchkitapp.watchcomplication`
-
-### 2. 创建描述文件
-
-在 Apple Developer 网站 → Certificates, Identifiers & Profiles → Profiles：
-
-- 选择 "iOS App Development" 或 "App Store"
-- 选择上述 App ID
-- 选择设备（开发用）或所有设备（发布用）
-- 下载描述文件
-
-### 3. 在 Xcode 中配置
-
-1. 打开 Xcode → 选择项目 → Signing & Capabilities
-2. 选择 Team
-3. 选择 "Automatically manage signing"
-4. Xcode 会自动下载描述文件
-
-### 4. 在 Codemagic 中配置
-
-`codemagic.yaml` 的 `release` 工作流用**自动签名**（`CODE_SIGN_STYLE=Automatic` +
-`-allowProvisioningUpdates`），因此需要两样东西：
-
-1. 构建机上有可用的分发证书和描述文件 —— 在 Codemagic → 项目 → 代码签名 里配置，
-   然后把 `codemagic.yaml` 中注释掉的 `ios_signing` 段取消注释：
-
-   ```yaml
-   environment:
-     ios_signing:
-       distribution_type: app_store
-       bundle_identifier: com.wristai.app
+   ```sh
+   xcodegen generate --project . --spec project-sideload.yml
+   open WristAISideload.xcodeproj
    ```
 
-2. 环境变量（Codemagic → 项目 → 环境变量）：
+3. 在 `WristAI`、`WristAIWatch` 的 Signing & Capabilities 中开启 Automatically manage signing，两个目标都选同一个 Personal Team。如果 App ID 已被别的 Team 注册，在 spec 中同时修改 iPhone 和 Watch 的 bundle ID，以及 `WKAppBundleIdentifier` 与 `WKCompanionAppBundleIdentifier`，再重新生成工程并选 Team。两端使用相同的新前缀。
+4. 选择 `WristAISideload` scheme 和连接的真机 iPhone，执行 Product → Run。接着选择 `WristAISideloadWatch` scheme 和配对的 Apple Watch 真机，再执行 Run。Apple 的 Watch scheme 默认只部署手表程序，分别运行两个 scheme 能确认两个程序都已安装。带 Widget 时使用 `project.yml` 中的 `WristAI`、`WristAIWatch`，并为 Widget 选择同一个 Team。 [Apple watchOS 工程文档](https://developer.apple.com/documentation/technotes/tn3157-updating-your-watchos-project-for-swiftui-and-widgetkit)
+5. 打开两端 WristAI。手表可以在「手动配置」直接填服务信息。同步时先在两台设备上打开 App，在 iPhone「手表 → 立即同步配置」确认回执后看手表模型是否可用。
+6. Personal Team 描述文件从签发起有效 7 天。到期后用同一 Team、同一组 bundle ID 再运行上述两个 scheme，以重建和覆盖安装。切换 Team 或标识可能更换 App 容器及 Keychain 可见范围。Apple 也限制临时 App ID 与设备注册数量。 [Apple Personal Team 限制](https://developer.apple.com/help/account/basics/about-your-developer-account/)
 
-   | 变量 | 用途 | 必需 |
-   |------|------|------|
-   | `TEAM_ID` | Apple Developer Team ID | 是（缺失时工作流会在第一步明确失败） |
-   | `APPSTORE_KEY_ID` | App Store Connect API Key ID | 否，仅上传 TestFlight 时需要 |
-   | `APPSTORE_ISSUER_ID` | Issuer ID | 否，同上 |
-   | `APPSTORE_API_KEY_PATH` | 构建机上 `.p8` 私钥路径 | 否，同上 |
+如果保存凭证时看到 `-34018`，这次安装的签名没有提供可用的 Keychain 权限。用第 3–4 步覆盖安装后重新输入 API Key。设备锁定导致的 Keychain 错误可在解锁并打开 App 后重试。
 
-   > 旧版本的 `PROVISIONING_PROFILE` / `CERTIFICATE_PASSWORD` 已不再被 `codemagic.yaml` 读取：
-   > 描述文件由自动签名管理，证书由 Codemagic 的代码签名集成安装。只有在你改回手动签名时才会用到它们。
+## 正式签名与 Codemagic
 
-`exportOptions.plist` 里的 `teamID` 是占位符 `$TEAM_ID`，`xcodebuild` 不会展开它，
-工作流在导出前用 `PlistBuddy` 把真实值写进 `build/exportOptions.plist` 的副本。
+Bundle ID 为 `com.skywalkeriron.wristai`、`com.skywalkeriron.wristai.watch`、`com.skywalkeriron.wristai.watch.complications`。发布工程为三者分别提供同一 Team 下的有效身份和描述文件，并将后两个嵌入目标设为 `SKIP_INSTALL=YES`。
 
-### 5. Watch App 签名
-
-Watch App 和 Watch Complication 都需要单独签名：
-
-- Watch App: `com.wristai.app.watchkitapp`
-- Watch Complication: `com.wristai.app.watchkitapp.watchcomplication`
-
-两者的 `SKIP_INSTALL` 都是 `YES`：它们作为内嵌内容随 iOS App 一起归档分发。
-**不要单独归档 Watch App**（`watch-build` 工作流只做编译验证），App Store 只接受
-包含 Watch App 的 iOS 归档。
-
-## 证书管理
-
-### 导出证书
-
-```bash
-# 查看本机可用的代码签名身份（只能列出，导出需要在「钥匙串访问」里右键证书 → 导出 .p12）
-security find-identity -v -p codesigning
-```
-
-### 导入证书
-
-在 Xcode → Settings → Accounts → Apple ID → Manage Certificates：
-
-- 点击 "+" 添加证书
-- 选择证书类型
-- 输入密码
-
-## 常见问题
-
-### 证书不匹配
-
-错误信息：`Provisioning profile doesn't include signing certificate`
-
-解决方法：重新生成描述文件，确保证书和描述文件匹配。
-
-### Team ID 不匹配
-
-错误信息：`No signing certificate "iPhone Distribution" found`
-
-解决方法：在 Xcode 中选择正确的 Team ID。
-
-### 设备不在描述文件中
-
-错误信息：`The device is not in the provisioning profile`
-
-解决方法：在 Apple Developer 网站添加设备 UDID 到描述文件。
-
-### Watch App 无法安装
-
-错误信息：`Watch App is not signed correctly`
-
-解决方法：确保 Watch App 和 iPhone App 的 Bundle ID 前缀一致。
-
-## 首次构建建议操作流程
-
-1. 在 Xcode 中配置签名（Team ID 和描述文件）
-2. 在 iPhone 模拟器上运行，验证基本功能
-3. 连接 Apple Watch，验证 Watch App
-4. 推送代码到 Codemagic，手动触发 validate 工作流
-5. 如果 validate 通过，手动触发 release 工作流
-6. 在 Codemagic 控制台下载 IPA
-7. 上传到 TestFlight 或直接安装到设备
+`validate` 与 `ipa-sideload` 无需签名变量。`release` 使用 `TEAM_ID`，应在 Codemagic 凭证设置中配置三 target 的证书及描述文件，并启用 YAML 内的 `ios_signing` 后才运行。预留的 TestFlight 发布变量是 `APPSTORE_KEY_ID`、`APPSTORE_ISSUER_ID`、`APPSTORE_API_KEY_PATH`。配置和验证正式签名属于独立任务。

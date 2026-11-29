@@ -1,4 +1,5 @@
 import Foundation
+import SwiftData
 import XCTest
 
 final class SwiftDataChatStoreTests: XCTestCase {
@@ -31,6 +32,34 @@ final class SwiftDataChatStoreTests: XCTestCase {
         let messages = try await store.fetchMessages(sessionID: session.id)
         XCTAssertEqual(messages.count, 1)
         XCTAssertEqual(messages[0].content, "Hello")
+    }
+
+    func testChatSurvivesReopeningTheSQLiteStore() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("chat.store")
+        let session = ChatSession(title: "Persisted")
+        let prompt = ChatMessage(sessionID: session.id, role: .user, content: "你好")
+
+        do {
+            let store = try makeDiskStore(at: url)
+            try await store.createSession(session)
+            try await store.appendMessage(prompt)
+        }
+        let reopened = try makeDiskStore(at: url)
+        let storedSession = try await reopened.fetchSession(id: session.id)
+        let storedMessages = try await reopened.fetchMessages(sessionID: session.id)
+        XCTAssertEqual(storedSession?.title, "Persisted")
+        XCTAssertEqual(storedMessages.map(\.id), [prompt.id])
+        XCTAssertEqual(storedMessages.map(\.content), ["你好"])
+    }
+
+    private func makeDiskStore(at url: URL) throws -> SwiftDataChatStore {
+        let schema = DataStore.schema
+        let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [configuration])
+        return SwiftDataChatStore(container: container)
     }
 
     func testUpdateMessagePreservesOrder() async throws {
