@@ -13,6 +13,7 @@ struct WristAIApp: App {
                 .environmentObject(container)
                 .environmentObject(container.preferencesStore)
                 .environmentObject(container.syncCoordinator)
+                .task { await container.pruneExpiredHistory() }
         }
     }
 }
@@ -66,6 +67,19 @@ public final class AppContainer: ObservableObject {
         )
         self.speechCoordinator = SpeechCoordinator(synthesizer: AVSpeechSynthesizerAdapter())
         syncCoordinator.activate()
+    }
+
+    func pruneExpiredHistory() async {
+        guard let days = preferencesStore.preferences.historyRetentionDays,
+              let cutoff = Calendar.current.date(byAdding: .day, value: -days, to: Date()) else { return }
+        do {
+            for session in try await chatStore.fetchSessions() where session.updatedAt < cutoff {
+                try await chatStore.deleteSession(id: session.id)
+                syncCoordinator.pushDeletedSession(id: session.id)
+            }
+        } catch {
+            logger.error("Could not apply the chat retention setting")
+        }
     }
 
     /// Override point for previews and tests.

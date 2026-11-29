@@ -1,15 +1,7 @@
 # WristAISideload — 侧载专用工程（不含表盘扩展）
 #
-# 为什么单独一份 spec：免费 Apple 个人团队（Personal Team）通过 iLoader /
-# WatchBridge 侧载时，签名工具会给每个嵌套 bundle 注册一个 App ID，形如
-#   com.skywalkeriron.wristai.<TEAMID>
-#   com.skywalkeriron.wristai.<TEAMID>.watch
-#   com.skywalkeriron.wristai.<TEAMID>.watch.complications   ← 这一步常报
-#   "Developer error 9400: An App ID ... is not available"
-# 免费账号每 7 天只能注册 10 个 App ID，第三个嵌套 ID 很容易失败。
-# 这份工程只保留 iOS App + watchOS App 两层嵌套，表盘扩展完全不参与构建，
-# 因此 IPA 里只有两个需要注册的 bundle。核心功能（iPhone 配置、WatchConnectivity、
-# 模型选择、语音输入、AI 对话）与主工程完全一致，源码是同一套。
+# Personal Team 的临时 App ID 有额度限制。省略 Widget 可以减少
+# 一个注册/签名目标。安装到配对手表还需要正确的 Watch 开发签名。
 #
 # 生成命令：xcodegen generate --project . --spec project-sideload.yml
 # 产物工程：WristAISideload.xcodeproj（与主工程 WristAI.xcodeproj 并存）
@@ -118,5 +110,15 @@ schemes:
     run:
       config: Debug
       device: "iPhone 16"
+    archive:
+      config: Release
+
+
+  WristAISideloadWatch:
+    build:
+      targets:
+        WristAIWatch: all
+    run:
+      config: Debug
     archive:
       config: Release

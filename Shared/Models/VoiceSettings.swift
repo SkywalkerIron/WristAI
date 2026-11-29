@@ -14,21 +14,6 @@ public enum AppearanceMode: String, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
-/// How the watch reaches the model.
-public enum WatchNetworkingMode: String, Codable, Hashable, Sendable, CaseIterable {
-    /// The watch calls the provider directly from its own URLSession.
-    case direct
-    /// Prefer asking the paired iPhone; fall back to a direct request.
-    case relayPreferred
-
-    public var displayName: String {
-        switch self {
-        case .direct: return "手表直连"
-        case .relayPreferred: return "优先经 iPhone 中继"
-        }
-    }
-}
-
 /// Text-to-speech configuration, shared between iPhone and Watch.
 public struct VoiceSettings: Codable, Hashable, Sendable {
     public var autoSpeak: Bool

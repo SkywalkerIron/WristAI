@@ -4,6 +4,7 @@ import Foundation
 /// `PreferencesStore`; secrets never live here.
 public struct UserPreferences: Codable, Hashable, Sendable {
     public var defaultModelID: ModelIdentifier?
+    public var watchDefaultModelID: ModelIdentifier?
     public var defaultAssistantID: UUID?
     public var appearance: AppearanceMode
     /// Maximum number of history messages sent as context.
@@ -16,7 +17,6 @@ public struct UserPreferences: Codable, Hashable, Sendable {
     public var sendOnDictationComplete: Bool
     public var confirmBeforeSend: Bool
     public var syncChatHistory: Bool
-    public var watchNetworkingMode: WatchNetworkingMode
     public var streamByDefault: Bool
     public var showTimestamps: Bool
     public var hapticsEnabled: Bool
@@ -27,6 +27,7 @@ public struct UserPreferences: Codable, Hashable, Sendable {
 
     public init(
         defaultModelID: ModelIdentifier? = nil,
+        watchDefaultModelID: ModelIdentifier? = nil,
         defaultAssistantID: UUID? = nil,
         appearance: AppearanceMode = .system,
         maxContextMessages: Int = 20,
@@ -35,7 +36,6 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         sendOnDictationComplete: Bool = true,
         confirmBeforeSend: Bool = false,
         syncChatHistory: Bool = true,
-        watchNetworkingMode: WatchNetworkingMode = .direct,
         streamByDefault: Bool = true,
         showTimestamps: Bool = false,
         hapticsEnabled: Bool = true,
@@ -44,6 +44,7 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         voiceSettings: VoiceSettings = .default
     ) {
         self.defaultModelID = defaultModelID
+        self.watchDefaultModelID = watchDefaultModelID
         self.defaultAssistantID = defaultAssistantID
         self.appearance = appearance
         self.maxContextMessages = maxContextMessages
@@ -52,7 +53,6 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         self.sendOnDictationComplete = sendOnDictationComplete
         self.confirmBeforeSend = confirmBeforeSend
         self.syncChatHistory = syncChatHistory
-        self.watchNetworkingMode = watchNetworkingMode
         self.streamByDefault = streamByDefault
         self.showTimestamps = showTimestamps
         self.hapticsEnabled = hapticsEnabled
@@ -63,6 +63,7 @@ public struct UserPreferences: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case defaultModelID
+        case watchDefaultModelID
         case defaultAssistantID
         case appearance
         case maxContextMessages
@@ -71,7 +72,6 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         case sendOnDictationComplete
         case confirmBeforeSend
         case syncChatHistory
-        case watchNetworkingMode
         case streamByDefault
         case showTimestamps
         case hapticsEnabled
@@ -89,6 +89,7 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         let fallback = UserPreferences.default
         defaultModelID = (try? container.decode(ModelIdentifier.self, forKey: .defaultModelID))
             ?? fallback.defaultModelID
+        watchDefaultModelID = try? container.decode(ModelIdentifier.self, forKey: .watchDefaultModelID)
         defaultAssistantID = (try? container.decode(UUID.self, forKey: .defaultAssistantID))
             ?? fallback.defaultAssistantID
         appearance = (try? container.decode(AppearanceMode.self, forKey: .appearance))
@@ -105,8 +106,6 @@ public struct UserPreferences: Codable, Hashable, Sendable {
             ?? fallback.confirmBeforeSend
         syncChatHistory = (try? container.decode(Bool.self, forKey: .syncChatHistory))
             ?? fallback.syncChatHistory
-        watchNetworkingMode = (try? container.decode(WatchNetworkingMode.self, forKey: .watchNetworkingMode))
-            ?? fallback.watchNetworkingMode
         streamByDefault = (try? container.decode(Bool.self, forKey: .streamByDefault))
             ?? fallback.streamByDefault
         showTimestamps = (try? container.decode(Bool.self, forKey: .showTimestamps))

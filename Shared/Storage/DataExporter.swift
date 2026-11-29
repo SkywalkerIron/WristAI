@@ -21,13 +21,6 @@ public struct DataExporter: Sendable {
     private let chatStore: any ChatStore
     private let configurationStore: any ConfigurationStore
 
-    /// Header names whose values are stripped from an export. Extends the
-    /// logger's list with headers that carry credentials but are not covered
-    /// by `SecretRedactor` (which lives in the logging layer).
-    static let sensitiveExportHeaders: Set<String> = SecretRedactor.sensitiveHeaderNames.union([
-        "cookie", "set-cookie", "proxy-authorization", "x-auth-token", "x-access-token"
-    ])
-
     public init(chatStore: any ChatStore, configurationStore: any ConfigurationStore) {
         self.chatStore = chatStore
         self.configurationStore = configurationStore
@@ -42,9 +35,7 @@ public struct DataExporter: Sendable {
         let rawProviders = try await configurationStore.fetchProviders()
         let providers = rawProviders.map { provider in
             var copy = provider
-            copy.customHeaders = copy.customHeaders.filter { name, _ in
-                !Self.sensitiveExportHeaders.contains(name.lowercased())
-            }
+            copy.customHeaders = SecretRedactor.safeMetadataHeaders(copy.customHeaders)
             // `https://user:pass@host` would smuggle a credential into a file
             // the user shares. The key itself already lives in the Keychain.
             copy.baseURL = Self.strippingCredentials(from: copy.baseURL)

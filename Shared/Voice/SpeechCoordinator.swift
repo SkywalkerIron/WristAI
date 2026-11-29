@@ -32,12 +32,16 @@ public final class SpeechCoordinator: Sendable {
     }
 
     public func enqueue(_ chunk: String, settings: VoiceSettings) async {
-        await queue.enqueue(makeRequest(chunk, settings: settings))
+        let cleaned = SpeechCleaner.clean(chunk)
+        guard !cleaned.isEmpty else { return }
+        await queue.enqueue(makeRequest(cleaned, settings: settings))
     }
 
     public func stop() {
         Task { await queue.clear() }
     }
+
+    public func availableVoices() -> [SpeechVoice] { synthesizer.refreshAvailableVoices() }
 
     public func pause() { synthesizer.pause() }
     public func resume() { synthesizer.resume() }

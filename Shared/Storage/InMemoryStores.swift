@@ -13,6 +13,7 @@ public actor InMemoryChatStore: ChatStore {
     public init() {}
 
     public func createSession(_ session: ChatSession) async throws {
+        guard !deletedSessionIDs.contains(session.id), sessions[session.id] == nil else { return }
         sessions[session.id] = session
     }
 
@@ -30,6 +31,10 @@ public actor InMemoryChatStore: ChatStore {
         }
     }
 
+    public func fetchDeletedSessionIDs() async throws -> Set<UUID> {
+        deletedSessionIDs
+    }
+
     public func fetchSessions() async throws -> [ChatSession] {
         MessageOrdering.sorted(Array(sessions.values))
     }
@@ -39,6 +44,7 @@ public actor InMemoryChatStore: ChatStore {
     }
 
     public func appendMessage(_ message: ChatMessage) async throws {
+        guard !deletedSessionIDs.contains(message.sessionID) else { return }
         if messages[message.id] != nil {
             // Re-appending an existing id is an update, not a new message.
             messages[message.id] = message
@@ -57,6 +63,7 @@ public actor InMemoryChatStore: ChatStore {
     }
 
     public func updateMessage(_ message: ChatMessage) async throws {
+        guard !deletedSessionIDs.contains(message.sessionID) else { return }
         messages[message.id] = message
         messageUpdatedAt[message.id] = Date()
         if !message.isStreaming, message.role == .assistant, !message.preview.isEmpty,

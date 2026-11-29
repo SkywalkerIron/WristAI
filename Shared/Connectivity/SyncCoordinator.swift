@@ -191,13 +191,21 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         }
     }
 
+    public func pushDeletedSession(id: UUID) {
+        guard preferences.preferences.syncChatHistory else { return }
+        link.send(makeEnvelope(
+            .incremental, version: dataVersion, payload: SyncPayload(deletedSessionIDs: [id])
+        ))
+    }
+
     /// Sends the full chat history, chunked into envelopes below the size limit.
     public func pushChatHistory() {
         guard preferences.preferences.syncChatHistory else { return }
         let version = dataVersion
         Task {
             let sessions = (try? await chatStore.fetchSessions()) ?? []
-            let messages = (try? await chatStore.fetchAllMessages()) ?? []
+            let messages = ((try? await chatStore.fetchAllMessages()) ?? []).filter { !$0.isStreaming }
+            let deleted = Array((try? await chatStore.fetchDeletedSessionIDs()) ?? [])
 
             // Chunk by encoded size, not by a fixed count: a handful of long
             // messages can exceed the WatchConnectivity payload limit.
@@ -226,7 +234,8 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                     ),
                     payload: SyncPayload(
                         sessions: isFirst ? sessions : nil,
-                        messages: slice
+                        messages: slice,
+                        deletedSessionIDs: isFirst ? deleted : nil
                     )
                 )
                 link.send(envelope)
@@ -242,7 +251,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                         isFullSnapshot: true,
                         excludesSecrets: true
                     ),
-                    payload: SyncPayload(sessions: sessions, messages: [])
+                    payload: SyncPayload(sessions: sessions, messages: [], deletedSessionIDs: deleted)
                 ))
             }
         }
@@ -384,13 +393,25 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                    !ServiceConfiguration.sameOrigin(local.baseURL, winner.baseURL) {
                     try secrets.remove(local.apiKeyReference)
                 }
-                try await configurationStore.saveProvider(winner)
+                try await configurationStore.saveProvider(Self.sanitized(winner))
             } catch {
                 failure = failure ?? error.localizedDescription
             }
         }
         do {
-            try await configurationStore.saveModels(snapshot.models)
+            let models = try await configurationStore.fetchModels()
+            let localByID = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { current, _ in current })
+            let accepted = snapshot.models.filter { model in
+                guard let local = localByID[model.id] else { return true }
+                if let incoming = model.modifiedAt {
+                    if let current = local.modifiedAt {
+                        return incoming > current
+                    }
+                    return true
+                }
+                return local.modifiedAt == nil && envelope.metadata.origin == .phone
+            }
+            try await configurationStore.saveModels(accepted)
         } catch {
             failure = failure ?? error.localizedDescription
         }
@@ -421,8 +442,13 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     /// configuration snapshot is declared secret-free.
     private static func sanitized(_ provider: APIProvider) -> APIProvider {
         var copy = provider
-        copy.customHeaders = copy.customHeaders.filter { name, _ in
-            !SecretRedactor.sensitiveHeaderNames.contains(name.lowercased())
+        copy.customHeaders = SecretRedactor.safeMetadataHeaders(copy.customHeaders)
+        if var url = URLComponents(url: copy.baseURL, resolvingAgainstBaseURL: false) {
+            url.user = nil
+            url.password = nil
+            url.query = nil
+            url.fragment = nil
+            if let cleaned = url.url { copy.baseURL = cleaned }
         }
         return copy
     }
@@ -443,13 +469,18 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
             }
         }
 
+        guard let deletedIDs = try? await chatStore.fetchDeletedSessionIDs() else { return "无法读取对话删除记录。" }
         var knownSessionIDs = Set(((try? await chatStore.fetchSessions()) ?? []).map(\.id))
 
         if let sessions = envelope.payload.sessions {
-            for session in sessions {
+            for session in sessions where !deletedIDs.contains(session.id) {
                 if knownSessionIDs.contains(session.id) {
                     guard let local = try? await chatStore.fetchSession(id: session.id) else { continue }
-                    let winner = session.revision > local.revision ? session : local
+                    let incomingWins = session.revision > local.revision
+                        || (session.revision == local.revision && session.updatedAt > local.updatedAt)
+                    if !incomingWins { continue }
+                    var winner = session
+                    winner.messageCount = local.messageCount
                     do {
                         try await chatStore.updateSession(winner)
                     } catch {
@@ -457,7 +488,9 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                     }
                 } else {
                     do {
-                        try await chatStore.createSession(session)
+                        var newSession = session
+                        newSession.messageCount = 0
+                        try await chatStore.createSession(newSession)
                         knownSessionIDs.insert(session.id)
                     } catch {
                         failure = failure ?? error.localizedDescription
@@ -472,7 +505,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
             // ids written in *this* batch too: a slice that repeats a message
             // would otherwise insert it twice.
             var existingIDs = Set(((try? await chatStore.fetchAllMessages()) ?? []).map(\.id))
-            for message in messages where !message.isStreaming {
+            for message in messages where !message.isStreaming && !deletedIDs.contains(message.sessionID) {
                 if existingIDs.contains(message.id) {
                     do {
                         try await chatStore.updateMessage(message)

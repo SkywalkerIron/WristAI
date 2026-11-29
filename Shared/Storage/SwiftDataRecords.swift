@@ -129,10 +129,11 @@ final class ModelRecord {
     var isManual: Bool
     var addedAt: Date
     var lastSeenAt: Date?
+    var modifiedAt: Date?
 
     init(key: String, providerID: UUID, modelID: String, displayName: String, isFavorite: Bool,
          isHidden: Bool, sortOrder: Int, overridesJSON: Data, contextWindow: Int?,
-         capabilitiesJSON: Data, isManual: Bool, addedAt: Date, lastSeenAt: Date?) {
+         capabilitiesJSON: Data, isManual: Bool, addedAt: Date, lastSeenAt: Date?, modifiedAt: Date? = nil) {
         self.key = key
         self.providerID = providerID
         self.modelID = modelID
@@ -146,6 +147,7 @@ final class ModelRecord {
         self.isManual = isManual
         self.addedAt = addedAt
         self.lastSeenAt = lastSeenAt
+        self.modifiedAt = modifiedAt
     }
 }
 
@@ -360,7 +362,8 @@ extension ModelRecord {
             capabilitiesJSON: (try? AppJSON.encode(model.capabilities)) ?? Data("[]".utf8),
             isManual: model.isManual,
             addedAt: model.addedAt,
-            lastSeenAt: model.lastSeenAt
+            lastSeenAt: model.lastSeenAt,
+            modifiedAt: model.modifiedAt
         )
     }
 
@@ -374,6 +377,7 @@ extension ModelRecord {
         capabilitiesJSON = (try? AppJSON.encode(model.capabilities)) ?? Data("[]".utf8)
         isManual = model.isManual
         lastSeenAt = model.lastSeenAt
+        modifiedAt = model.modifiedAt
     }
 
     var domain: AIModel {
@@ -390,7 +394,8 @@ extension ModelRecord {
             capabilities: capabilities,
             isManual: isManual,
             addedAt: addedAt,
-            lastSeenAt: lastSeenAt
+            lastSeenAt: lastSeenAt,
+            modifiedAt: modifiedAt
         )
     }
 }

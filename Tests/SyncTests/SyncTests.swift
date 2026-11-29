@@ -223,7 +223,7 @@ class MockWatchLink: WatchLinking {
     func activate() {}
     func send(_ envelope: SyncEnvelope) { sent.append(envelope) }
     func sendInteractive(_ envelope: SyncEnvelope) async throws -> SyncEnvelope {
-        throw APIError.relayUnavailable
+        throw APIError.syncPeerUnavailable
     }
     func cancelPendingMessages() { sent.removeAll() }
 }

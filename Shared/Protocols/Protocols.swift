@@ -28,6 +28,7 @@ public protocol ChatStore: Sendable {
     func createSession(_ session: ChatSession) async throws
     func updateSession(_ session: ChatSession) async throws
     func deleteSession(id: UUID) async throws
+    func fetchDeletedSessionIDs() async throws -> Set<UUID>
     func fetchSessions() async throws -> [ChatSession]
     func fetchSession(id: UUID) async throws -> ChatSession?
     func appendMessage(_ message: ChatMessage) async throws

@@ -281,10 +281,7 @@ public struct OpenAIClient: AIChatProviding {
             // Some proxies buffer an event stream unless told otherwise.
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         }
-        for (name, value) in provider.customHeaders {
-            let lowered = name.lowercased()
-            // The client owns these two headers; user headers cannot override them.
-            if lowered == "authorization" || lowered == "content-type" { continue }
+        for (name, value) in SecretRedactor.safeMetadataHeaders(provider.customHeaders) {
             request.setValue(value, forHTTPHeaderField: name)
         }
         if let body {

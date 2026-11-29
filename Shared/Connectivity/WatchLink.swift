@@ -102,7 +102,7 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     /// both are handled by `ReplyGate`.
     public func sendInteractive(_ envelope: SyncEnvelope, timeout: TimeInterval) async throws -> SyncEnvelope {
         guard let session, session.activationState == .activated, session.isReachable else {
-            throw APIError.relayUnavailable
+            throw APIError.syncPeerUnavailable
         }
         let dictionary = try SyncCodec.messageDictionary(for: envelope)
         let gate = ReplyGate()

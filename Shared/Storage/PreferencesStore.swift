@@ -44,6 +44,7 @@ public final class PreferencesStore: ObservableObject {
     public func mergeFromPhone(_ incoming: UserPreferences, modifiedAt: Date) {
         guard modifiedAt >= lastModifiedAt else { return }
         var merged = incoming
+        merged.defaultModelID = incoming.watchDefaultModelID ?? preferences.defaultModelID ?? incoming.defaultModelID
         merged.appearance = preferences.appearance
         merged.confirmBeforeSend = preferences.confirmBeforeSend
         merged.sendOnDictationComplete = preferences.sendOnDictationComplete

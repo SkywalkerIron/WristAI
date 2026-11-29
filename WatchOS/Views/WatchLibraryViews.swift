@@ -102,6 +102,7 @@ struct WatchHistoryView: View {
                     do {
                         for id in ids {
                             try await container.chatStore.deleteSession(id: id)
+                            container.syncCoordinator.pushDeletedSession(id: id)
                         }
                     } catch {
                         self.error = error.localizedDescription

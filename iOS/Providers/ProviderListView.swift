@@ -151,9 +151,8 @@ public final class ProviderListViewModel: ObservableObject {
         guard let container else { return }
         Task {
             do {
+                try container.secrets.remove(provider.apiKeyReference)
                 try await container.configurationStore.deleteProvider(id: provider.id)
-                try await container.configurationStore.deleteModels(providerID: provider.id)
-                try? container.secrets.remove(provider.apiKeyReference)
                 self.providers.removeAll { $0.id == provider.id }
                 self.keyedProviderIDs.remove(provider.id)
             } catch {
@@ -171,6 +170,7 @@ public final class ProviderListViewModel: ObservableObject {
             for index in ordered.indices {
                 var updated = ordered[index]
                 updated.sortOrder = index
+                updated.updatedAt = Date()
                 do {
                     try await container.configurationStore.saveProvider(updated)
                 } catch {
@@ -261,6 +261,21 @@ public struct ProviderEditView: View {
                         }
                         Toggle("推理模型", isOn: $viewModel.isReasoningCapable)
                         Toggle("有 /models 接口", isOn: $viewModel.modelsEndpointAvailable)
+                        TextField("此服务的默认模型 ID", text: $viewModel.providerDefaultModelID)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("推理强度（可留空）", text: $viewModel.reasoningEffort)
+                            .textInputAutocapitalization(.never)
+                        Picker("发送思考开关", selection: $viewModel.enableThinking) {
+                            Text("省略").tag(nil as Bool?)
+                            Text("开启").tag(Optional(true))
+                            Text("关闭").tag(Optional(false))
+                        }
+                        TextField("自定义请求头", text: $viewModel.customHeaders, axis: .vertical)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Text("每行一个「名称: 值」，只用于非敏感元数据。API Key 请填在密码框。")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
 
@@ -395,6 +410,10 @@ public final class ProviderEditViewModel: ObservableObject {
     @Published var overrideTemperature = false
     @Published var overrideTopP = false
     @Published var overrideMaxTokens = false
+    @Published var providerDefaultModelID = ""
+    @Published var reasoningEffort = ""
+    @Published var enableThinking: Bool?
+    @Published var customHeaders = ""
 
     private var container: AppContainer?
     private let newProviderID = UUID()
@@ -423,6 +442,11 @@ public final class ProviderEditViewModel: ObservableObject {
         timeoutSeconds = provider.timeoutSeconds
         isReasoningCapable = provider.isReasoningCapable
         modelsEndpointAvailable = provider.modelsEndpointAvailable
+        providerDefaultModelID = provider.defaultModelID ?? ""
+        reasoningEffort = provider.defaultParameters.reasoningEffort ?? ""
+        enableThinking = provider.defaultParameters.enableThinking
+        customHeaders = SecretRedactor.safeMetadataHeaders(provider.customHeaders)
+            .sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "\n")
     }
 
     public var isValid: Bool {
@@ -451,6 +475,12 @@ public final class ProviderEditViewModel: ObservableObject {
             provider.apiKeyReference = SecretStoreKeys.apiKeyReference(for: provider.id)
         }
         provider.timeoutSeconds = timeoutSeconds
+        let modelID = providerDefaultModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        provider.defaultModelID = modelID.isEmpty ? nil : modelID
+        let effort = reasoningEffort.trimmingCharacters(in: .whitespacesAndNewlines)
+        provider.defaultParameters.reasoningEffort = effort.isEmpty ? nil : effort
+        provider.defaultParameters.enableThinking = enableThinking
+        provider.customHeaders = try parsedMetadataHeaders()
         provider.defaultParameters.temperature = overrideTemperature ? temperature : nil
         provider.defaultParameters.topP = overrideTopP ? topP : nil
         provider.defaultParameters.maxTokens = overrideMaxTokens ? maxTokens : nil
@@ -459,6 +489,32 @@ public final class ProviderEditViewModel: ObservableObject {
         provider.modelsEndpointAvailable = modelsEndpointAvailable
         provider.updatedAt = Date()
         return provider
+    }
+
+    private func parsedMetadataHeaders() throws -> [String: String] {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        var headers: [String: String] = [:]
+        var names: Set<String> = []
+        for line in customHeaders.split(whereSeparator: \.isNewline) {
+            let pair = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard pair.count == 2 else { throw HeaderError.invalid }
+            let name = pair[0].trimmingCharacters(in: .whitespaces)
+            let value = pair[1].trimmingCharacters(in: .whitespaces)
+            guard !SecretRedactor.safeMetadataHeaders([name: value]).isEmpty,
+                  (key.isEmpty || !value.contains(key)), names.insert(name.lowercased()).inserted else {
+                throw HeaderError.invalid
+            }
+            headers[name] = value
+        }
+        return headers
+    }
+
+    private enum HeaderError: LocalizedError {
+        case invalid
+
+        var errorDescription: String? {
+            "请检查自定义请求头。每行使用不同的合法名称，并移除 Key、认证和 Cookie 等敏感字段。"
+        }
     }
 
     public func save(model: AIModel? = nil) async -> Bool {

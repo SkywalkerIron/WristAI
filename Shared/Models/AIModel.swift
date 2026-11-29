@@ -16,6 +16,7 @@ public struct AIModel: Identifiable, Codable, Hashable, Sendable {
     public var isManual: Bool
     public var addedAt: Date
     public var lastSeenAt: Date?
+    public var modifiedAt: Date?
 
     public init(
         id: ModelIdentifier,
@@ -28,7 +29,8 @@ public struct AIModel: Identifiable, Codable, Hashable, Sendable {
         capabilities: [String] = [],
         isManual: Bool = false,
         addedAt: Date = Date(),
-        lastSeenAt: Date? = nil
+        lastSeenAt: Date? = nil,
+        modifiedAt: Date? = nil
     ) {
         self.id = id
         self.displayName = displayName ?? id.modelID
@@ -41,6 +43,7 @@ public struct AIModel: Identifiable, Codable, Hashable, Sendable {
         self.isManual = isManual
         self.addedAt = addedAt
         self.lastSeenAt = lastSeenAt
+        self.modifiedAt = modifiedAt
     }
 
     public var providerID: UUID { id.providerID }

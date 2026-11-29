@@ -55,6 +55,21 @@ final class SwiftDataChatStoreTests: XCTestCase {
         XCTAssertEqual(messages.count, 0)
     }
 
+    func testDeletedSessionRejectsReplayedHistory() async throws {
+        let session = ChatSession(title: "Delete me")
+        try await store.createSession(session)
+        try await store.deleteSession(id: session.id)
+        try await store.createSession(session)
+        try await store.appendMessage(ChatMessage(sessionID: session.id, role: .user, content: "Delayed message"))
+
+        let fetched = try await store.fetchSession(id: session.id)
+        let messages = try await store.fetchMessages(sessionID: session.id)
+        let deleted = try await store.fetchDeletedSessionIDs()
+        XCTAssertNil(fetched)
+        XCTAssertTrue(messages.isEmpty)
+        XCTAssertTrue(deleted.contains(session.id))
+    }
+
     func testMessageDeduplication() async throws {
         let session = ChatSession(title: "Test")
         try await store.createSession(session)

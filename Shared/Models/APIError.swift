@@ -22,7 +22,7 @@ public enum APIError: Error, Equatable, Sendable {
     case noModelsAvailable
     case payloadTooLarge
     case notConfigured
-    case relayUnavailable
+    case syncPeerUnavailable
 
     /// Short, human readable description. Never contains the API key.
     public var errorDescription: String {
@@ -68,8 +68,8 @@ public enum APIError: Error, Equatable, Sendable {
             return "请求内容过大，请缩短上下文"
         case .notConfigured:
             return "尚未配置 API 服务"
-        case .relayUnavailable:
-            return "iPhone 当前不可达，无法使用中继"
+        case .syncPeerUnavailable:
+            return "对端当前不可达。请在两台设备上打开 WristAI 后重试同步。"
         }
     }
 
@@ -251,7 +251,7 @@ extension APIError: CustomNSError {
         case .noModelsAvailable: return 16
         case .payloadTooLarge: return 17
         case .notConfigured: return 18
-        case .relayUnavailable: return 19
+        case .syncPeerUnavailable: return 19
         }
     }
 

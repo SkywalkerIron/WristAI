@@ -220,6 +220,7 @@ public final class ConversationListViewModel: ObservableObject {
         Task {
             do {
                 try await container.chatStore.deleteSession(id: session.id)
+                container.syncCoordinator.pushDeletedSession(id: session.id)
                 self.sessions.removeAll { $0.id == session.id }
             } catch {
                 self.presentError("删除对话失败：\(APIError.from(error).errorDescription)")

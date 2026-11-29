@@ -72,6 +72,21 @@ public enum SecretRedactor {
         "cookie", "set-cookie", "anthropic-dangerous-direct-browser-access"
     ]
 
+    static func allowsCustomHeader(_ name: String) -> Bool {
+        let folded = name.lowercased()
+        let reserved: Set<String> = ["host", "content-length", "content-type", "accept", "connection", "transfer-encoding"]
+        let credentialMarkers = ["authorization", "cookie", "token", "secret", "password", "api-key", "apikey"]
+        return name.range(of: #"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$"#, options: .regularExpression) != nil
+            && !reserved.contains(folded) && !sensitiveHeaderNames.contains(folded)
+            && !credentialMarkers.contains(where: { folded.contains($0) })
+    }
+
+    static func safeMetadataHeaders(_ headers: [String: String]) -> [String: String] {
+        headers.filter { name, value in
+            allowsCustomHeader(name) && !value.contains(where: \.isNewline) && !containsSecret(value)
+        }
+    }
+
     public static func redact(_ text: String, credential: String = "") -> String {
         var result = credential.isEmpty ? text : text.replacingOccurrences(of: credential, with: "••••••••")
         for rule in rules {

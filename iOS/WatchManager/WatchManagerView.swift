@@ -5,6 +5,8 @@ import Combine
 public struct WatchManagerView: View {
     @EnvironmentObject private var container: AppContainer
     @EnvironmentObject private var sync: SyncCoordinator
+    @EnvironmentObject private var preferences: PreferencesStore
+    @State private var models: [AIModel] = []
     @StateObject private var viewModel = WatchManagerViewModel()
 
     public init() {}
@@ -55,6 +57,15 @@ public struct WatchManagerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Picker("手表默认模型", selection: Binding(
+                        get: { preferences.preferences.watchDefaultModelID },
+                        set: { value in preferences.update { $0.watchDefaultModelID = value } }
+                    )) {
+                        Text("由手表选择").tag(nil as ModelIdentifier?)
+                        ForEach(models) { model in
+                            Text(model.displayName).tag(Optional(model.id))
+                        }
+                    }
                     LabeledContent("配置版本", value: String(sync.dataVersion))
                     if let error = sync.lastConfigurationError {
                         Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -80,6 +91,14 @@ public struct WatchManagerView: View {
                 }
             }
             .navigationTitle("手表")
+            .task {
+                let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+                do {
+                    models = try await services.availableModels()
+                } catch {
+                    viewModel.lastError = error.localizedDescription
+                }
+            }
             .onAppear {
                 viewModel.configure(with: container)
                 viewModel.refresh()

@@ -196,6 +196,7 @@ struct WatchServiceEditor: View {
                     var model = try await store.fetchModels().first(where: { $0.id == identifier })
                         ?? AIModel(id: identifier, isManual: true)
                     model.isHidden = false
+                    model.modifiedAt = Date()
                     try await services.save(
                         draft, enteredKey: apiKey, previousURL: provider?.baseURL, models: [model]
                     )

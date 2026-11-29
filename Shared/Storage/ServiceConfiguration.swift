@@ -60,6 +60,7 @@ public struct ServiceConfiguration {
         let models = try await store.fetchModels().filter { !$0.isHidden }
         let providerIDs = Set(models.map(\.providerID))
         var ready: Set<UUID> = []
+        var providerDefaults: Set<ModelIdentifier> = []
         var keychainError: Error?
         for provider in try await store.fetchProviders()
         where providerIDs.contains(provider.id) && !provider.isArchived {
@@ -67,13 +68,18 @@ public struct ServiceConfiguration {
             do {
                 if let key = try secrets.get(provider.apiKeyReference), !key.isEmpty {
                     ready.insert(provider.id)
+                    if let modelID = provider.defaultModelID {
+                        providerDefaults.insert(ModelIdentifier(providerID: provider.id, modelID: modelID))
+                    }
                 }
             } catch {
                 keychainError = error
             }
         }
         if ready.isEmpty, let keychainError { throw keychainError }
-        return models.filter { ready.contains($0.providerID) }
+        let available = models.filter { ready.contains($0.providerID) }
+        return available.filter { providerDefaults.contains($0.id) }
+            + available.filter { !providerDefaults.contains($0.id) }
     }
 
     static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {

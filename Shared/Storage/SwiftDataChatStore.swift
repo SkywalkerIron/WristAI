@@ -11,13 +11,14 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func createSession(_ session: ChatSession) async throws {
         try await executor.perform { context in
+            guard try Self.sessionRecord(session.id, in: context) == nil else { return }
             context.insert(ChatSessionRecord(session))
         }
     }
 
     public func updateSession(_ session: ChatSession) async throws {
         try await executor.perform { context in
-            if let record = try Self.sessionRecord(session.id, in: context) {
+            if let record = try Self.sessionRecord(session.id, in: context), record.deletedAt == nil {
                 record.apply(session)
             }
         }
@@ -25,12 +26,27 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func deleteSession(id: UUID) async throws {
         try await executor.perform { context in
-            if let record = try Self.sessionRecord(id, in: context) {
-                context.delete(record)
+            let record: ChatSessionRecord
+            if let existing = try Self.sessionRecord(id, in: context) {
+                record = existing
+            } else {
+                record = ChatSessionRecord(ChatSession(id: id))
+                context.insert(record)
             }
+            record.title = ""
+            record.lastMessagePreview = ""
+            record.messageCount = 0
+            record.deletedAt = Date()
             for message in try Self.messageRecords(sessionID: id, in: context) {
                 context.delete(message)
             }
+        }
+    }
+
+    public func fetchDeletedSessionIDs() async throws -> Set<UUID> {
+        try await executor.perform { context in
+            let deleted = try context.fetch(FetchDescriptor<ChatSessionRecord>()).filter { $0.deletedAt != nil }
+            return Set(deleted.map(\.id))
         }
     }
 
@@ -58,6 +74,8 @@ public final class SwiftDataChatStore: ChatStore {
 
     public func appendMessage(_ message: ChatMessage) async throws {
         try await executor.perform { context in
+            let session = try Self.sessionRecord(message.sessionID, in: context)
+            guard session?.deletedAt == nil else { return }
             // Re-appending the same id (retry, sync replay) must not insert a
             // second row nor bump `messageCount` twice.
             if let existing = try Self.messageRecord(message.id, in: context) {
@@ -65,7 +83,7 @@ public final class SwiftDataChatStore: ChatStore {
                 return
             }
             context.insert(ChatMessageRecord(message))
-            if let session = try Self.sessionRecord(message.sessionID, in: context) {
+            if let session {
                 session.messageCount += 1
                 session.lastMessagePreview = message.preview
                 session.updatedAt = message.createdAt

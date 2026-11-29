@@ -6,6 +6,7 @@ public struct ModelListView: View {
     @EnvironmentObject private var container: AppContainer
     @StateObject private var viewModel = ModelListViewModel()
     @State private var showingAddModel = false
+    @State private var editingModel: AIModel?
 
     public init() {}
 
@@ -56,6 +57,9 @@ public struct ModelListView: View {
             .searchable(text: $viewModel.searchText, prompt: "搜索模型")
             .sheet(isPresented: $showingAddModel, onDismiss: { viewModel.refresh() }) {
                 AddModelView()
+            }
+            .sheet(item: $editingModel, onDismiss: { viewModel.refresh() }) { model in
+                EditModelView(model: model)
             }
         }
         .onAppear {
@@ -142,6 +146,9 @@ public struct ModelListView: View {
                         .foregroundStyle(model.isFavorite ? .yellow : .secondary)
                 }
                 .buttonStyle(.plain)
+            }
+            .contextMenu {
+                Button("编辑模型", systemImage: "pencil") { editingModel = model }
             }
             .swipeActions {
                 Button(model.isHidden ? "显示" : "隐藏") {
@@ -239,14 +246,10 @@ public final class ModelListViewModel: ObservableObject {
             do {
                 let providers = try await container.configurationStore.fetchProviders()
                 let existing = try await container.configurationStore.fetchModels()
-                for provider in providers {
-                    let stored = try? container.secrets.get(provider.apiKeyReference)
-                    let apiKey = stored ?? ""
-                    guard !apiKey.isEmpty else {
-                        failures.append("\(provider.name)：未配置 API Key")
-                        continue
-                    }
+                let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+                for provider in providers where !provider.isArchived && provider.modelsEndpointAvailable {
                     do {
+                        let apiKey = try services.credential(for: provider)
                         let fetched = try await container.client.fetchModels(provider: provider, apiKey: apiKey)
                         var byID: [ModelIdentifier: AIModel] = [:]
                         for model in existing {
@@ -254,7 +257,6 @@ public final class ModelListViewModel: ObservableObject {
                         }
                         let merged = fetched.map { fresh -> AIModel in
                             guard var known = byID[fresh.id] else { return fresh }
-                            known.displayName = fresh.displayName
                             known.contextWindow = fresh.contextWindow ?? known.contextWindow
                             known.capabilities = fresh.capabilities
                             known.lastSeenAt = Date()
@@ -271,7 +273,11 @@ public final class ModelListViewModel: ObservableObject {
             }
             self.isSyncing = false
             if total > 0 {
-                self.syncMessage = "已同步 \(total) 个模型"
+                self.syncMessage = "已获取 \(total) 个模型"
+            }
+            if total == 0 && failures.isEmpty {
+                self.syncMessage = nil
+                self.presentError("没有可获取的模型，请检查服务设置或手动添加模型。")
             }
             if !failures.isEmpty {
                 self.presentError(failures.joined(separator: "\n"))
@@ -284,6 +290,7 @@ public final class ModelListViewModel: ObservableObject {
         guard let container else { return }
         var copy = model
         copy.isFavorite.toggle()
+        copy.modifiedAt = Date()
         let updated = copy
         if let index = models.firstIndex(where: { $0.id == model.id }) {
             models[index] = updated
@@ -302,6 +309,7 @@ public final class ModelListViewModel: ObservableObject {
         guard let container else { return }
         var copy = model
         copy.isHidden.toggle()
+        copy.modifiedAt = Date()
         let updated = copy
         if let index = models.firstIndex(where: { $0.id == model.id }) {
             models[index] = updated

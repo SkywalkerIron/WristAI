@@ -37,6 +37,7 @@ workflows:
           set -euo pipefail
           cd "$CM_BUILD_DIR"
           xcodebuild -list -project WristAI.xcodeproj
+          python3 scripts/check_signing.py
       - name: "编译与测试（汇总全部错误）"
         script: |
           # 一次构建里跑完三个 target：任一失败只记录，最后统一退出，
@@ -85,8 +86,13 @@ workflows:
               -scheme "$SCHEME" \
               -destination "platform=iOS Simulator,name=$SIMULATOR_NAME" \
               -parallel-testing-enabled NO \
-              -resultBundlePath build/TestResults.xcresult
+              -resultBundlePath build/TestResults.xcresult \
+              CODE_SIGNING_ALLOWED=NO
 
+          if [ -d build/TestResults.xcresult ]; then
+            run_step "测试结果摘要" \
+              xcrun xcresulttool get test-results summary --path build/TestResults.xcresult
+          fi
           exit $status
     artifacts:
       - $CM_BUILD_DIR/build/TestResults.xcresult
@@ -364,12 +370,12 @@ workflows:
           mkdir -p build/ipa-sideload/Payload
           cp -R "$APP" build/ipa-sideload/Payload/
           cd build/ipa-sideload
-          zip -qry "$CM_BUILD_DIR/build/WristAI-sideload-unsigned.ipa" Payload
+          zip -qry "$CM_BUILD_DIR/build/WristAI-v2-unsigned.ipa" Payload
           cd "$CM_BUILD_DIR"
-          ls -lh build/WristAI-sideload-unsigned.ipa
+          ls -lh build/WristAI-v2-unsigned.ipa
           echo "== IPA 内的 bundle 清单 =="
-          unzip -l build/WristAI-sideload-unsigned.ipa | grep -E "\.app/Info\.plist|\.appex/Info\.plist" || true
+          unzip -l build/WristAI-v2-unsigned.ipa | grep -E "\.app/Info\.plist|\.appex/Info\.plist" || true
     artifacts:
-      - $CM_BUILD_DIR/build/WristAI-sideload-unsigned.ipa
+      - $CM_BUILD_DIR/build/WristAI-v2-unsigned.ipa
 
 

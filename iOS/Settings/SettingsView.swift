@@ -52,11 +52,15 @@ public struct SettingsView: View {
                 }
 
                 Section("语音播报") {
-                    Toggle("自动播报", isOn: $viewModel.voiceEnabled)
+                    Toggle("启用朗读", isOn: $viewModel.voiceEnabled)
                         .onChange(of: viewModel.voiceEnabled) { _, newValue in
                             container.preferencesStore.update { prefs in prefs.voiceEnabled = newValue }
                         }
                     if viewModel.voiceEnabled {
+                        Toggle("自动朗读", isOn: $viewModel.autoSpeak)
+                            .onChange(of: viewModel.autoSpeak) { _, value in
+                                container.preferencesStore.update { $0.voiceSettings.autoSpeak = value }
+                            }
                         Picker("语言", selection: $viewModel.voiceLanguage) {
                             Text("中文").tag("zh-CN")
                             Text("English").tag("en-US")
@@ -65,6 +69,15 @@ public struct SettingsView: View {
                             container.preferencesStore.update { prefs in
                                 prefs.voiceSettings.language = newValue
                             }
+                        }
+                        Picker("音色", selection: $viewModel.voiceIdentifier) {
+                            Text("系统默认").tag(nil as String?)
+                            ForEach(viewModel.voices.filter { $0.language == viewModel.voiceLanguage }) { voice in
+                                Text(voice.name).tag(Optional(voice.id))
+                            }
+                        }
+                        .onChange(of: viewModel.voiceIdentifier) { _, id in
+                            container.preferencesStore.update { $0.voiceSettings.voiceIdentifier = id }
                         }
                         Slider(value: $viewModel.voiceRate, in: 0...1, step: 0.05) {
                             Text("语速")
@@ -117,11 +130,26 @@ public struct SettingsView: View {
                     }
                 }
 
-                Section("数据") {
+                Section("网络") {
+                    NavigationLink("请求设置") { ProviderListView() }
                     Toggle("流式输出", isOn: $viewModel.streamByDefault)
                         .onChange(of: viewModel.streamByDefault) { _, newValue in
                             container.preferencesStore.update { prefs in prefs.streamByDefault = newValue }
                         }
+                }
+
+                Section("数据") {
+                    Picker("本机对话保留", selection: $viewModel.historyRetentionDays) {
+                        Text("永久").tag(nil as Int?)
+                        Text("30 天").tag(Optional(30))
+                        Text("90 天").tag(Optional(90))
+                        Text("一年").tag(Optional(365))
+                    }
+                    .onChange(of: viewModel.historyRetentionDays) { _, days in
+                        container.preferencesStore.update { $0.historyRetentionDays = days }
+                    }
+                    Text("旧对话在启动时清理。开启历史同步时，删除会传给手表。")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Button {
                         viewModel.exportData()
                     } label: {
@@ -169,8 +197,13 @@ public struct SettingsView: View {
                         Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1")
                             .foregroundStyle(.secondary)
                     }
-                    if let privacyURL = URL(string: "https://example.com/privacy") {
-                        Link("隐私说明", destination: privacyURL)
+                    NavigationLink("隐私说明") {
+                        List {
+                            Text("对话和服务配置保存在本机。API Key 保存在钥匙串。提问时，所选服务接收消息和认证信息。")
+                            Text("使用系统听写时，音频由系统处理。启用手表历史同步后，已完成的聊天会发给已配对设备。")
+                            Text("手动导出的聊天包含完整记录。仅在你选择分享或保存时离开 App。")
+                        }
+                        .navigationTitle("隐私")
                     }
                 }
             }
@@ -197,7 +230,7 @@ public struct SettingsView: View {
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("将删除全部对话、模型、助手和 API Key，且无法恢复。")
+                Text("删除这台 iPhone 上的对话、模型、助手和 API Key。配对手表的数据需在手表上单独清理。")
             }
         }
     }
@@ -231,6 +264,10 @@ public final class SettingsViewModel: ObservableObject {
     @Published var defaultModelID: ModelIdentifier?
     @Published var defaultAssistantID: UUID?
     @Published var voiceEnabled = true
+    @Published var autoSpeak = true
+    @Published var voiceIdentifier: String?
+    @Published var voices: [SpeechVoice] = []
+    @Published var historyRetentionDays: Int?
     @Published var voiceLanguage = "zh-CN"
     @Published var voiceRate: Double = 0.5
     @Published var speechChunkMode: SpeechChunkMode = .sentence
@@ -253,6 +290,10 @@ public final class SettingsViewModel: ObservableObject {
         defaultModelID = prefs.defaultModelID
         defaultAssistantID = prefs.defaultAssistantID
         voiceEnabled = prefs.voiceEnabled
+        autoSpeak = prefs.voiceSettings.autoSpeak
+        voiceIdentifier = prefs.voiceSettings.voiceIdentifier
+        voices = container.speechCoordinator.availableVoices()
+        historyRetentionDays = prefs.historyRetentionDays
         voiceLanguage = prefs.voiceSettings.language
         voiceRate = prefs.voiceSettings.rate
         speechChunkMode = prefs.voiceSettings.chunking
@@ -302,11 +343,17 @@ public final class SettingsViewModel: ObservableObject {
         guard let container else { return }
         Task {
             do {
+                container.watchLink.cancelPendingMessages()
+                container.preferencesStore.update { $0.syncChatHistory = false }
+                try container.secrets.removeAll(withPrefix: SecretStoreKeys.apiKeyPrefix)
                 try await container.chatStore.deleteAll()
                 try await container.configurationStore.deleteAll()
-                // The security contract says clearing data also clears API keys.
-                try? container.secrets.removeAll(withPrefix: SecretStoreKeys.apiKeyPrefix)
-                container.preferencesStore.reset()
+                DataExporter.removeAllExports()
+                InMemoryLogStore.shared.clear()
+                container.preferencesStore.update {
+                    $0 = .default
+                    $0.syncChatHistory = false
+                }
                 self.configure(with: container)
                 self.refresh()
             } catch {

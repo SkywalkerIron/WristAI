@@ -226,6 +226,33 @@ final class OpenAIClientTests: XCTestCase {
         XCTAssertNotNil(result.latencyMilliseconds)
     }
 
+    func testConnectivityRejectsAnHTMLSuccessPage() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/v1/models"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let transport = MockTransport(data: (Data("<html>Login</html>".utf8), response))
+        let provider = APIProvider(name: "test", baseURL: url)
+        do {
+            _ = try await OpenAIClient(transport: transport).test(provider: provider, apiKey: "fixture-key")
+            XCTFail("An HTML response cannot confirm a models endpoint")
+        } catch let error as APIError {
+            guard case .decodingFailed = error else { return XCTFail("Unexpected error \(error)") }
+        }
+    }
+
+    func testProviderErrorRedactsExactCredential() async throws {
+        let key = "fixture-short"
+        let url = try XCTUnwrap(URL(string: "https://example.com/v1/models"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 400, httpVersion: nil, headerFields: nil))
+        let transport = MockTransport(data: (Data("Service rejected \(key)".utf8), response))
+        let provider = APIProvider(name: "test", baseURL: url)
+        do {
+            _ = try await OpenAIClient(transport: transport).fetchModels(provider: provider, apiKey: key)
+            XCTFail("HTTP 400 must fail")
+        } catch {
+            XCTAssertFalse(error.localizedDescription.contains(key))
+        }
+    }
+
     func testConnectivityTestHandles404() async throws {
         let response = HTTPURLResponse(url: URL(string: "https://example.com/v1/models")!, statusCode: 404, httpVersion: nil, headerFields: nil)!
         let transport = MockTransport(data: (Data(), response))
