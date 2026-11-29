@@ -16,9 +16,18 @@ struct WatchSettingsView: View {
                 Label("API 服务", systemImage: "server.rack")
             }
 
-            Section("听写") {
-                Toggle("听写完成后发送", isOn: binding(\.sendOnDictationComplete))
+            Section("输入") {
+                Picker("默认输入方式", selection: binding(\.defaultInputMode)) {
+                    ForEach(InputMode.allCases, id: \.self) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                Toggle("听写后直接发送", isOn: binding(\.sendOnDictationComplete))
+                Text("关闭时，系统听写结果会打开编辑器，点发送才提交。")
+                    .font(.footnote).foregroundStyle(.secondary)
                 Toggle("发送前确认", isOn: binding(\.confirmBeforeSend))
+                Text("开启后，听写结果需要检查确认，文字输入也会在发送前询问。")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
 
             Section("朗读") {

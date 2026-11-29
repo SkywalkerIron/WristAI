@@ -1,5 +1,17 @@
 import Foundation
 
+public enum InputMode: String, Codable, CaseIterable, Hashable, Sendable {
+    case voice
+    case keyboard
+
+    public var displayName: String {
+        switch self {
+        case .voice: return "语音"
+        case .keyboard: return "键盘"
+        }
+    }
+}
+
 /// Non-secret user preferences. Persisted in `UserDefaults` via
 /// `PreferencesStore`; secrets never live here.
 public struct UserPreferences: Codable, Hashable, Sendable {
@@ -13,7 +25,8 @@ public struct UserPreferences: Codable, Hashable, Sendable {
     public var maxContextTokens: Int
     /// `nil` keeps history forever.
     public var historyRetentionDays: Int?
-    /// Watch: send immediately after dictation instead of asking for confirmation.
+    public var defaultInputMode: InputMode
+    /// Submit final dictation automatically when confirmation is disabled.
     public var sendOnDictationComplete: Bool
     public var confirmBeforeSend: Bool
     public var syncChatHistory: Bool
@@ -33,7 +46,8 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         maxContextMessages: Int = 20,
         maxContextTokens: Int = 8000,
         historyRetentionDays: Int? = nil,
-        sendOnDictationComplete: Bool = true,
+        defaultInputMode: InputMode = .voice,
+        sendOnDictationComplete: Bool = false,
         confirmBeforeSend: Bool = false,
         syncChatHistory: Bool = true,
         streamByDefault: Bool = true,
@@ -50,6 +64,7 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         self.maxContextMessages = maxContextMessages
         self.maxContextTokens = maxContextTokens
         self.historyRetentionDays = historyRetentionDays
+        self.defaultInputMode = defaultInputMode
         self.sendOnDictationComplete = sendOnDictationComplete
         self.confirmBeforeSend = confirmBeforeSend
         self.syncChatHistory = syncChatHistory
@@ -69,6 +84,7 @@ public struct UserPreferences: Codable, Hashable, Sendable {
         case maxContextMessages
         case maxContextTokens
         case historyRetentionDays
+        case defaultInputMode
         case sendOnDictationComplete
         case confirmBeforeSend
         case syncChatHistory
@@ -100,6 +116,8 @@ public struct UserPreferences: Codable, Hashable, Sendable {
             ?? fallback.maxContextTokens
         historyRetentionDays = (try? container.decode(Int.self, forKey: .historyRetentionDays))
             ?? fallback.historyRetentionDays
+        defaultInputMode = (try? container.decode(InputMode.self, forKey: .defaultInputMode))
+            ?? fallback.defaultInputMode
         sendOnDictationComplete = (try? container.decode(Bool.self, forKey: .sendOnDictationComplete))
             ?? fallback.sendOnDictationComplete
         confirmBeforeSend = (try? container.decode(Bool.self, forKey: .confirmBeforeSend))

@@ -1,11 +1,18 @@
 import SwiftUI
 import Combine
 import UIKit
+import AVFoundation
 
 /// Full chat screen for one conversation.
 public struct ChatView: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var preferences: PreferencesStore
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("chat.lastInputMode") private var lastInputMode = ""
     @StateObject private var viewModel = ChatViewModel()
+    @StateObject private var speech = SpeechRecognitionController(recognizer: SpeechRecognizer())
+    @State private var dictation = DictationRouter()
+    @State private var confirmingSend = false
     @State private var isPlaying = false
     @State private var speechPaused = false
     @FocusState private var composerFocused: Bool
@@ -14,6 +21,10 @@ public struct ChatView: View {
 
     public init(session: ChatSession) {
         self.session = session
+    }
+
+    private var inputMode: InputMode {
+        InputMode(rawValue: lastInputMode) ?? preferences.preferences.defaultInputMode
     }
 
     public var body: some View {
@@ -36,7 +47,39 @@ public struct ChatView: View {
             }
         }
         .onDisappear {
+            speech.cancel()
             viewModel.stopGenerating()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { speech.cancel() }
+        }
+        .onChange(of: viewModel.isGenerating) { _, generating in
+            if generating { speech.cancel() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+            if let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+               AVAudioSession.InterruptionType(rawValue: raw) == .began {
+                speech.interrupt()
+            }
+        }
+        .alert("语音输入", isPresented: Binding(
+            get: { speech.error != nil },
+            set: { if !$0 { speech.error = nil } }
+        )) {
+            if speech.error?.contains("设置 →") == true {
+                Button("打开设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+            }
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(speech.error ?? "")
+        }
+        .alert("发送这条消息？", isPresented: $confirmingSend) {
+            Button("发送") { viewModel.send() }
+            Button("继续编辑", role: .cancel) { composerFocused = true }
+        } message: {
+            Text(viewModel.inputText)
         }
         .alert("错误", isPresented: $viewModel.showError) {
             if viewModel.canRetry {
@@ -182,7 +225,25 @@ public struct ChatView: View {
                 .padding(.top, AppSpacing.s)
             }
             HStack(spacing: AppSpacing.s) {
-                TextField("输入消息或使用键盘听写", text: $viewModel.inputText, axis: .vertical)
+                Button {
+                    speech.cancel()
+                    let newMode: InputMode = inputMode == .voice ? .keyboard : .voice
+                    lastInputMode = newMode.rawValue
+                    composerFocused = newMode == .keyboard
+                } label: {
+                    Image(systemName: inputMode == .voice ? "keyboard" : "mic")
+                        .accessibilityLabel(inputMode == .voice ? "切换到键盘输入" : "切换到语音输入")
+                }
+                if inputMode == .voice {
+                    microphoneButton
+                }
+                TextField("输入消息", text: Binding(
+                    get: { viewModel.inputText },
+                    set: { text in
+                        speech.cancel()
+                        viewModel.inputText = text
+                    }
+                ), axis: .vertical)
                     .focused($composerFocused)
                     .lineLimit(1...4)
                     .padding(AppSpacing.m)
@@ -197,17 +258,69 @@ public struct ChatView: View {
                     }
                 } else {
                     Button {
-                        viewModel.send()
-                        composerFocused = false
+                        sendDraft()
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 28))
                             .foregroundStyle(AppColors.accent)
                     }
-                    .disabled(viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(viewModel.isLoading || viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
             .padding(AppSpacing.m)
+        }
+    }
+
+    private var microphoneButton: some View {
+        let listening = speech.phase == .recording
+        return Button {
+            if speech.phase == .idle {
+                startDictation()
+            } else {
+                speech.stop()
+            }
+        } label: {
+            Image(systemName: listening ? "stop.circle.fill" : "mic.circle.fill")
+                .font(.system(size: 32))
+                .foregroundStyle(listening ? Color.red : AppColors.accent)
+                .accessibilityLabel(listening ? "停止听写" : "开始听写")
+        }
+        .disabled(viewModel.isGenerating || viewModel.isLoading || speech.phase == .finishing)
+    }
+
+    private func startDictation() {
+        composerFocused = false
+        viewModel.stopSpeak()
+        let existingDraft = viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attempt = dictation.attemptID
+        speech.start { transcript, isFinal in
+            let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+            let draft = existingDraft.isEmpty ? text : existingDraft + " " + text
+            if isFinal {
+                let settings = preferences.preferences
+                switch dictation.finish(text.isEmpty ? nil : draft, attempt: attempt, preferences: settings) {
+                case .edit(let text):
+                    viewModel.inputText = text
+                    if settings.confirmBeforeSend && settings.sendOnDictationComplete { sendDraft() }
+                case .send(let text):
+                    viewModel.inputText = text
+                    sendDraft()
+                case nil:
+                    break
+                }
+            } else if !text.isEmpty {
+                viewModel.inputText = draft
+            }
+        }
+    }
+
+    private func sendDraft() {
+        speech.cancel()
+        composerFocused = false
+        if preferences.preferences.confirmBeforeSend {
+            confirmingSend = true
+        } else {
+            viewModel.send()
         }
     }
 

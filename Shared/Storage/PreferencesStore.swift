@@ -47,6 +47,7 @@ public final class PreferencesStore: ObservableObject {
         merged.defaultModelID = incoming.watchDefaultModelID ?? preferences.defaultModelID ?? incoming.defaultModelID
         merged.syncChatHistory = incoming.syncChatHistory && preferences.syncChatHistory
         merged.appearance = preferences.appearance
+        merged.defaultInputMode = preferences.defaultInputMode
         merged.confirmBeforeSend = preferences.confirmBeforeSend
         merged.sendOnDictationComplete = preferences.sendOnDictationComplete
         lastModifiedAt = modifiedAt

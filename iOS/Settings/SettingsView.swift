@@ -6,6 +6,8 @@ import UIKit
 public struct SettingsView: View {
     @EnvironmentObject private var container: AppContainer
     @StateObject private var viewModel = SettingsViewModel()
+    @EnvironmentObject private var preferences: PreferencesStore
+    @AppStorage("chat.lastInputMode") private var lastInputMode = ""
 
     public init() {}
 
@@ -49,6 +51,28 @@ public struct SettingsView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                Section("输入") {
+                    Picker("默认输入方式", selection: Binding(
+                        get: { preferences.preferences.defaultInputMode },
+                        set: { mode in
+                            preferences.update { $0.defaultInputMode = mode }
+                            lastInputMode = ""
+                        }
+                    )) {
+                        ForEach(InputMode.allCases, id: \.self) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    Toggle("听写后直接发送", isOn: inputSetting(\.sendOnDictationComplete))
+                    Text("关闭时，听写文字留在输入框，可编辑后再点发送。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Toggle("发送前确认", isOn: inputSetting(\.confirmBeforeSend))
+                    Text("开启后，每条消息在发送前都需要确认。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("支持时在设备上识别语音。设备或语言不支持本地识别时，Apple 可能在线处理音频。")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
 
                 Section("语音播报") {
@@ -255,6 +279,12 @@ struct ActivityView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+    private func inputSetting(_ path: WritableKeyPath<UserPreferences, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { preferences.preferences[keyPath: path] },
+            set: { value in preferences.update { $0[keyPath: path] = value } }
+        )
+    }
 }
 
 @MainActor

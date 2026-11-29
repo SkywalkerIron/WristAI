@@ -65,7 +65,9 @@ struct WatchChatView: View {
         .sheet(item: $activeSheet, onDismiss: submitPendingText) { sheet in
             switch sheet {
             case .text(let draft):
-                WatchPromptEditor(title: "文字输入", draft: draft) { pendingText = $0 }
+                WatchPromptEditor(
+                    title: "文字输入", draft: draft, requiresConfirmation: preferences.preferences.confirmBeforeSend
+                ) { pendingText = $0 }
             case .confirmation(let draft):
                 WatchPromptEditor(title: "确认听写", draft: draft) { pendingText = $0 }
             case .models:
@@ -103,10 +105,8 @@ struct WatchChatView: View {
                 }
                 .disabled(viewModel.isStopping)
             } else {
-                TextFieldLink(prompt: Text("继续提问")) {
+                WatchDictationLink(prompt: "继续提问", onResult: acceptDictation) {
                     Image(systemName: "mic.fill").accessibilityLabel("继续语音提问")
-                } onSubmit: { result in
-                    acceptDictation(result)
                 }
                 .tint(.accentColor)
                 .disabled(viewModel.isLoading)
@@ -177,16 +177,12 @@ struct WatchChatView: View {
         .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: AppRadius.medium))
     }
 
-    private func acceptDictation(_ result: String) {
-        let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+    private func acceptDictation(_ destination: DictationRouter.Destination) {
         viewModel.stopSpeaking()
-        let settings = preferences.preferences
-        WatchPromptInput.play(.success, preferences: settings)
-        if settings.confirmBeforeSend || !settings.sendOnDictationComplete {
-            activeSheet = .confirmation(text)
-        } else {
-            viewModel.send(text)
+        WatchPromptInput.play(.success, preferences: preferences.preferences)
+        switch destination {
+        case .edit(let text): activeSheet = .confirmation(text)
+        case .send(let text): viewModel.send(text)
         }
     }
 
@@ -286,7 +282,7 @@ final class WatchChatViewModel: ObservableObject {
         guard !isGenerating, let container, let session else { return }
         failedDraft = input
         guard let model else {
-            error = "请选择可用模型。缺少凭证时，请在 API 服务中补填。"
+            error = "请选择可用模型。"
             return
         }
         isGenerating = true

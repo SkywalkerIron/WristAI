@@ -13,6 +13,7 @@ struct WatchHomeView: View {
     @State private var draft: String?
     @State private var initialPrompt: String?
     @State private var awaitingInput = false
+    @State private var quickDictation = DictationRouter()
     @State private var creatingSession = false
     @State private var loading = true
     @State private var configurationError: String?
@@ -84,7 +85,9 @@ struct WatchHomeView: View {
                 case .settings:
                     NavigationStack { WatchSettingsView() }
                 case .text:
-                    WatchPromptEditor(title: "文字输入") { draft = $0 }
+                    WatchPromptEditor(
+                        title: "文字输入", requiresConfirmation: preferences.preferences.confirmBeforeSend
+                    ) { draft = $0 }
                 case .confirmation(let text):
                     WatchPromptEditor(title: "确认听写", draft: text) { draft = $0 }
                 }
@@ -141,26 +144,24 @@ struct WatchHomeView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            TextFieldLink(prompt: Text("说出你的问题")) {
-                VStack(spacing: 6) {
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                    Text("语音提问")
-                        .font(.headline)
-                }
-                .frame(maxWidth: .infinity, minHeight: 76)
-            } onSubmit: { result in
-                acceptDictation(result)
+            if preferences.preferences.defaultInputMode == .voice {
+                voiceInput(primary: true)
+                    .buttonStyle(.borderedProminent)
+                textInput(primary: false)
+            } else {
+                textInput(primary: true)
+                    .buttonStyle(.borderedProminent)
+                voiceInput(primary: false)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(creatingSession || awaitingInput)
-            .accessibilityHint("打开系统输入并选择麦克风")
 
             Button {
-                sheet = .text
+                preferences.update { $0.defaultInputMode = $0.defaultInputMode == .voice ? .keyboard : .voice }
             } label: {
-                Label("文字输入", systemImage: "keyboard")
+                let next: InputMode = preferences.preferences.defaultInputMode == .voice ? .keyboard : .voice
+                Label("默认改用\(next.displayName)", systemImage: "arrow.left.arrow.right")
+                    .font(.caption2)
             }
+            .buttonStyle(.plain)
             .disabled(creatingSession || awaitingInput)
 
             HStack {
@@ -178,6 +179,35 @@ struct WatchHomeView: View {
                 .foregroundStyle(.secondary)
             }
             .font(.caption2)
+        }
+    }
+
+    private func voiceInput(primary: Bool) -> some View {
+        WatchDictationLink(prompt: "说出你的问题", onResult: acceptDictation) {
+            inputLabel("语音输入", image: "mic.fill", primary: primary)
+        }
+        .disabled(creatingSession || awaitingInput)
+    }
+
+    private func textInput(primary: Bool) -> some View {
+        Button {
+            sheet = .text
+        } label: {
+            inputLabel("文字输入", image: "keyboard", primary: primary)
+        }
+        .disabled(creatingSession || awaitingInput)
+    }
+
+    @ViewBuilder
+    private func inputLabel(_ title: String, image: String, primary: Bool) -> some View {
+        if primary {
+            VStack(spacing: 6) {
+                Image(systemName: image).font(.system(size: 30, weight: .semibold))
+                Text(title).font(.headline)
+            }
+            .frame(maxWidth: .infinity, minHeight: 76)
+        } else {
+            Label(title, systemImage: image)
         }
     }
 
@@ -203,23 +233,22 @@ struct WatchHomeView: View {
 
     private func beginDictation() {
         guard !awaitingInput, !creatingSession else { return }
+        let attempt = quickDictation.attemptID
         let started = WatchPromptInput.present { result in
             awaitingInput = false
-            if let result { acceptDictation(result) }
+            if let destination = quickDictation.finish(result, attempt: attempt, preferences: preferences.preferences) {
+                acceptDictation(destination)
+            }
         }
         awaitingInput = started
         if !started { sheet = .text }
     }
 
-    private func acceptDictation(_ result: String) {
-        let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let settings = preferences.preferences
-        WatchPromptInput.play(.success, preferences: settings)
-        if settings.confirmBeforeSend || !settings.sendOnDictationComplete {
-            sheet = .confirmation(text)
-        } else {
-            createSession(prompt: text)
+    private func acceptDictation(_ destination: DictationRouter.Destination) {
+        WatchPromptInput.play(.success, preferences: preferences.preferences)
+        switch destination {
+        case .edit(let text): sheet = .confirmation(text)
+        case .send(let text): createSession(prompt: text)
         }
     }
 
