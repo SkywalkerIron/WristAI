@@ -46,6 +46,24 @@ final class StreamingClientTests: XCTestCase {
         XCTAssertEqual(transport.recordedRequests.count, 1)
     }
 
+    func testCompletionSendsOnlyConfiguredParametersAndKeepsOverrides() async throws {
+        var request = try request()
+        request.provider.defaultParameters = ModelParameters(temperature: 0.8, maxTokens: 600)
+        request.parameters = ModelParameters(temperature: 0.2)
+        let url = request.provider.baseURL
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let reply = Data(#"{"choices":[{"message":{"content":"Hello"},"finish_reason":"stop"}]}"#.utf8)
+        let transport = MockTransport(data: (reply, response))
+
+        _ = try await OpenAIClient(transport: transport).complete(request: request)
+        let body = try XCTUnwrap(transport.recordedRequests.first?.httpBody)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(object["temperature"] as? Double, 0.2)
+        XCTAssertEqual(object["max_tokens"] as? Int, 600)
+        XCTAssertNil(object["top_p"])
+        XCTAssertNil(object["reasoning_effort"])
+    }
+
     private func request() throws -> ChatRequest {
         let url = try XCTUnwrap(URL(string: "https://example.com/custom/v1"))
         let provider = APIProvider(name: "Fixture", baseURL: url)
