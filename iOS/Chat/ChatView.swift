@@ -7,6 +7,7 @@ public struct ChatView: View {
     @EnvironmentObject private var container: AppContainer
     @StateObject private var viewModel = ChatViewModel()
     @State private var isPlaying = false
+    @State private var speechPaused = false
     @FocusState private var composerFocused: Bool
 
     let session: ChatSession
@@ -31,6 +32,7 @@ public struct ChatView: View {
         .task {
             for await playing in await container.speechCoordinator.queue.playbackStates() {
                 isPlaying = playing
+                if !playing { speechPaused = false }
             }
         }
         .onDisappear {
@@ -89,11 +91,19 @@ public struct ChatView: View {
             .disabled(viewModel.isGenerating)
             Spacer()
             if isPlaying {
-                Button {
-                    viewModel.stopSpeak()
+                Menu {
+                    Button(speechPaused ? "继续朗读" : "暂停朗读") {
+                        speechPaused.toggle()
+                        if speechPaused {
+                            container.speechCoordinator.pause()
+                        } else {
+                            container.speechCoordinator.resume()
+                        }
+                    }
+                    Button("停止朗读") { viewModel.stopSpeak() }
                 } label: {
-                    Image(systemName: "speaker.slash.fill")
-                        .accessibilityLabel("停止朗读")
+                    Image(systemName: speechPaused ? "pause.circle.fill" : "speaker.wave.2.fill")
+                        .accessibilityLabel("朗读控制")
                 }
             }
             if viewModel.isGenerating {
@@ -318,8 +328,11 @@ public final class ChatViewModel: ObservableObject {
             do {
                 guard var latest = try await container.chatStore.fetchSession(id: session.id) else { return }
                 latest.assistantID = assistant.id
+                latest.updatedAt = Date()
+                latest.revision += 1
                 try await container.chatStore.updateSession(latest)
                 self.session = latest
+                container.syncCoordinator.pushUpdatedSession(latest)
             } catch {
                 presentError(error.localizedDescription)
             }
@@ -413,8 +426,15 @@ public final class ChatViewModel: ObservableObject {
             // can be stale and would roll back messageCount/lastMessagePreview.
             guard var latest = try? await container.chatStore.fetchSession(id: session.id) else { return }
             latest.modelID = model.id
-            try? await container.chatStore.updateSession(latest)
-            self.session = latest
+            latest.updatedAt = Date()
+            latest.revision += 1
+            do {
+                try await container.chatStore.updateSession(latest)
+                self.session = latest
+                container.syncCoordinator.pushUpdatedSession(latest)
+            } catch {
+                presentError(error.localizedDescription)
+            }
         }
     }
 

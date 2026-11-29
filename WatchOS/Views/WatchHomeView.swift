@@ -141,7 +141,7 @@ struct WatchHomeView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
-            Button(action: beginDictation) {
+            TextFieldLink(prompt: Text("说出你的问题")) {
                 VStack(spacing: 6) {
                     Image(systemName: "mic.fill")
                         .font(.system(size: 30, weight: .semibold))
@@ -149,6 +149,8 @@ struct WatchHomeView: View {
                         .font(.headline)
                 }
                 .frame(maxWidth: .infinity, minHeight: 76)
+            } onSubmit: { result in
+                acceptDictation(result)
             }
             .buttonStyle(.borderedProminent)
             .disabled(creatingSession || awaitingInput)
@@ -203,17 +205,22 @@ struct WatchHomeView: View {
         guard !awaitingInput, !creatingSession else { return }
         let started = WatchPromptInput.present { result in
             awaitingInput = false
-            guard let text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
-            let settings = preferences.preferences
-            WatchPromptInput.play(.success, preferences: settings)
-            if settings.confirmBeforeSend || !settings.sendOnDictationComplete {
-                sheet = .confirmation(text)
-            } else {
-                createSession(prompt: text)
-            }
+            if let result { acceptDictation(result) }
         }
         awaitingInput = started
         if !started { sheet = .text }
+    }
+
+    private func acceptDictation(_ result: String) {
+        let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        let settings = preferences.preferences
+        WatchPromptInput.play(.success, preferences: settings)
+        if settings.confirmBeforeSend || !settings.sendOnDictationComplete {
+            sheet = .confirmation(text)
+        } else {
+            createSession(prompt: text)
+        }
     }
 
     private func finishSheet() {

@@ -1,8 +1,12 @@
 import SwiftUI
 
 struct WatchSettingsView: View {
+    @EnvironmentObject private var container: WatchContainer
     @EnvironmentObject private var preferences: PreferencesStore
     @EnvironmentObject private var sync: SyncCoordinator
+    @State private var clearing = false
+    @State private var confirmingClear = false
+    @State private var clearStatus: String?
 
     var body: some View {
         List {
@@ -26,14 +30,49 @@ struct WatchSettingsView: View {
             }
 
             Section("同步") {
+                Toggle("同步聊天记录", isOn: binding(\.syncChatHistory))
                 Button("请求同步") { sync.requestResync(force: true) }
                 if let date = sync.lastSyncAt {
                     Text(date, style: .relative)
                         .font(.caption)
                 }
             }
+
+            Section("本机数据") {
+                Button("清除本机数据", role: .destructive) { confirmingClear = true }
+                    .disabled(clearing)
+                if let clearStatus { Text(clearStatus).font(.footnote) }
+            }
         }
         .navigationTitle("设置")
+        .alert("清除手表本机数据？", isPresented: $confirmingClear) {
+            Button("清除", role: .destructive) { clearLocalData() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("此手表上的对话、服务和 API Key 会被删除。")
+        }
+    }
+
+    private func clearLocalData() {
+        clearing = true
+        clearStatus = nil
+        Task {
+            defer { clearing = false }
+            do {
+                container.watchLink.cancelPendingMessages()
+                preferences.update { $0.syncChatHistory = false }
+                try container.secrets.removeAll(withPrefix: SecretStoreKeys.apiKeyPrefix)
+                try await container.chatStore.deleteAll()
+                try await container.configurationStore.deleteAll()
+                preferences.update {
+                    $0 = .default
+                    $0.syncChatHistory = false
+                }
+                clearStatus = "本机数据已清除。"
+            } catch {
+                clearStatus = error.localizedDescription
+            }
+        }
     }
 
     private func binding<Value>(_ path: WritableKeyPath<UserPreferences, Value>) -> Binding<Value> {

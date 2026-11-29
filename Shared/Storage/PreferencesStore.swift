@@ -45,6 +45,7 @@ public final class PreferencesStore: ObservableObject {
         guard modifiedAt >= lastModifiedAt else { return }
         var merged = incoming
         merged.defaultModelID = incoming.watchDefaultModelID ?? preferences.defaultModelID ?? incoming.defaultModelID
+        merged.syncChatHistory = incoming.syncChatHistory && preferences.syncChatHistory
         merged.appearance = preferences.appearance
         merged.confirmBeforeSend = preferences.confirmBeforeSend
         merged.sendOnDictationComplete = preferences.sendOnDictationComplete

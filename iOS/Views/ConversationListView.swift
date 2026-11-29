@@ -7,6 +7,9 @@ public struct ConversationListView: View {
     @StateObject private var viewModel = ConversationListViewModel()
     @State private var showingSetup = false
     @State private var configuredModel: AIModel?
+    @State private var sessionToRename: ChatSession?
+    @State private var renameText = ""
+    @State private var showingRename = false
 
     public init() {}
 
@@ -85,6 +88,14 @@ public struct ConversationListView: View {
         .onReceive(container.syncCoordinator.$lastSyncAt.dropFirst()) { _ in
             viewModel.refresh()
         }
+        .alert("重命名对话", isPresented: $showingRename) {
+            TextField("对话名称", text: $renameText)
+            Button("保存") {
+                if let session = sessionToRename { viewModel.rename(session, to: renameText) }
+                sessionToRename = nil
+            }
+            Button("取消", role: .cancel) { sessionToRename = nil }
+        }
         .alert("错误", isPresented: $viewModel.showError) {
             Button("好", role: .cancel) {}
         } message: {
@@ -132,10 +143,17 @@ public struct ConversationListView: View {
                     Button("删除", role: .destructive) {
                         viewModel.deleteSession(session)
                     }
-                    Button("置顶") {
+                    Button(session.isPinned ? "取消置顶" : "置顶") {
                         viewModel.togglePin(session)
                     }
                     .tint(.orange)
+                }
+                .contextMenu {
+                    Button("重命名", systemImage: "pencil") {
+                        sessionToRename = session
+                        renameText = session.title
+                        showingRename = true
+                    }
                 }
             }
         }
@@ -176,7 +194,7 @@ public final class ConversationListViewModel: ObservableObject {
         isLoading = true
         Task {
             do {
-                self.sessions = try await container.chatStore.fetchSessions()
+                self.sessions = MessageOrdering.sorted(try await container.chatStore.fetchSessions())
                 let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
                 self.canStartConversation = !(try await services.availableModels()).isEmpty
             } catch {
@@ -229,21 +247,29 @@ public final class ConversationListViewModel: ObservableObject {
         }
     }
 
+    public func rename(_ session: ChatSession, to title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        updateSession(session.id) { $0.title = String(title.prefix(100)) }
+    }
+
     public func togglePin(_ session: ChatSession) {
+        updateSession(session.id) { $0.isPinned.toggle() }
+    }
+
+    private func updateSession(_ id: UUID, mutate: @escaping (inout ChatSession) -> Void) {
         guard let container else { return }
-        var copy = session
-        copy.isPinned.toggle()
-        let updated = copy
-        if let index = sessions.firstIndex(where: { $0.id == session.id }) {
-            sessions[index] = updated
-        }
         Task {
             do {
-                try await container.chatStore.updateSession(updated)
-                self.sessions = MessageOrdering.sorted(self.sessions)
-            } catch {
-                self.presentError("置顶失败：\(APIError.from(error).errorDescription)")
+                guard var latest = try await container.chatStore.fetchSession(id: id) else { return }
+                mutate(&latest)
+                latest.updatedAt = Date()
+                latest.revision += 1
+                try await container.chatStore.updateSession(latest)
+                container.syncCoordinator.pushUpdatedSession(latest)
                 self.refresh()
+            } catch {
+                self.presentError(error.localizedDescription)
             }
         }
     }

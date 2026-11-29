@@ -198,6 +198,13 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         }
     }
 
+    public func pushUpdatedSession(_ session: ChatSession) {
+        guard persistentStorageAvailable, preferences.preferences.syncChatHistory else { return }
+        link.send(makeEnvelope(
+            .incremental, version: dataVersion, payload: SyncPayload(sessions: [session])
+        ))
+    }
+
     public func pushDeletedSession(id: UUID) {
         guard persistentStorageAvailable, preferences.preferences.syncChatHistory else { return }
         link.send(makeEnvelope(

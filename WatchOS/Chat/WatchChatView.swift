@@ -9,8 +9,8 @@ struct WatchChatView: View {
     @State private var activeSheet: InputSheet?
     @State private var pendingText: String?
     @State private var didLoad = false
-    @State private var awaitingDictation = false
     @State private var isPlaying = false
+    @State private var speechPaused = false
 
     let session: ChatSession
     var initialPrompt: String?
@@ -84,6 +84,7 @@ struct WatchChatView: View {
         .task {
             for await playing in await container.speechCoordinator.queue.playbackStates() {
                 isPlaying = playing
+                if !playing { speechPaused = false }
             }
         }
         .onDisappear {
@@ -102,18 +103,20 @@ struct WatchChatView: View {
                 }
                 .disabled(viewModel.isStopping)
             } else {
-                Button(action: beginDictation) {
+                TextFieldLink(prompt: Text("继续提问")) {
                     Image(systemName: "mic.fill").accessibilityLabel("继续语音提问")
+                } onSubmit: { result in
+                    acceptDictation(result)
                 }
                 .tint(.accentColor)
-                .disabled(awaitingDictation || viewModel.isLoading)
+                .disabled(viewModel.isLoading)
                 Button {
                     activeSheet = .text(viewModel.failedDraft ?? "")
                 } label: {
                     Image(systemName: "keyboard").accessibilityLabel("输入文字")
                 }
-                .disabled(awaitingDictation || viewModel.isLoading)
-                if viewModel.canRegenerate {
+                .disabled(viewModel.isLoading)
+                if viewModel.canRegenerate && !isPlaying {
                     Button {
                         viewModel.retry()
                     } label: {
@@ -122,6 +125,17 @@ struct WatchChatView: View {
                 }
             }
             if isPlaying {
+                Button {
+                    speechPaused.toggle()
+                    if speechPaused {
+                        container.speechCoordinator.pause()
+                    } else {
+                        container.speechCoordinator.resume()
+                    }
+                } label: {
+                    Image(systemName: speechPaused ? "play.fill" : "pause.fill")
+                        .accessibilityLabel(speechPaused ? "继续朗读" : "暂停朗读")
+                }
                 Button {
                     viewModel.stopSpeaking()
                 } label: {
@@ -163,22 +177,17 @@ struct WatchChatView: View {
         .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: AppRadius.medium))
     }
 
-    private func beginDictation() {
-        guard !awaitingDictation else { return }
+    private func acceptDictation(_ result: String) {
+        let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
         viewModel.stopSpeaking()
-        let started = WatchPromptInput.present { result in
-            awaitingDictation = false
-            guard let text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return }
-            let settings = preferences.preferences
-            WatchPromptInput.play(.success, preferences: settings)
-            if settings.confirmBeforeSend || !settings.sendOnDictationComplete {
-                activeSheet = .confirmation(text)
-            } else {
-                viewModel.send(text)
-            }
+        let settings = preferences.preferences
+        WatchPromptInput.play(.success, preferences: settings)
+        if settings.confirmBeforeSend || !settings.sendOnDictationComplete {
+            activeSheet = .confirmation(text)
+        } else {
+            viewModel.send(text)
         }
-        awaitingDictation = started
-        if !started { activeSheet = .text(viewModel.failedDraft ?? "") }
     }
 
     private func submitPendingText() {
