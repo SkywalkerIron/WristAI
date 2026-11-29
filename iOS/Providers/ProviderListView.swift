@@ -17,7 +17,7 @@ public struct ProviderListView: View {
             } else if viewModel.providers.isEmpty {
                 EmptyStateView(
                     title: "还没有 API 服务",
-                    subtitle: "添加一个 OpenAI 兼容的接口地址和 API Key，就可以开始对话了。",
+                    subtitle: "添加一个 OpenAI 兼容的接口地址，就可以开始对话了。",
                     icon: "server.rack",
                     actionTitle: "添加服务",
                     action: { showingAdd = true }
@@ -73,12 +73,6 @@ public struct ProviderListView: View {
                                 Image(systemName: "lock.fill")
                                     .font(.caption2)
                                     .foregroundStyle(.green)
-                            } else {
-                                Text("缺少 API Key")
-                                    .font(.caption2)
-                                    .padding(.horizontal, 4)
-                                    .background(.orange.opacity(0.15), in: Capsule())
-                                    .foregroundStyle(.orange)
                             }
                             if !provider.supportsStreaming {
                                 Text("非流式")
@@ -220,13 +214,29 @@ public struct ProviderEditView: View {
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("API Key", text: $viewModel.apiKey)
+                SecureField("API Key（可选）", text: $viewModel.apiKey)
                     .textContentType(.password)
                     .autocorrectionDisabled()
-                if !isNew {
-                    Text("留空则保留已保存的 API Key。")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                Group {
+                    if viewModel.originChanged {
+                        Text("地址已更改，如需鉴权请重新输入 Key。")
+                    } else if viewModel.clearSavedKey {
+                        Text("保存时将清除已保存的 API Key。")
+                    } else if !isNew {
+                        Text("留空保留已保存的 Key；该服务不需要鉴权时请点“清除 Key”。")
+                    } else {
+                        Text("不需要鉴权的服务可留空。")
+                    }
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                if !isNew && !viewModel.clearSavedKey {
+                    Button("清除 Key", role: .destructive) {
+                        viewModel.apiKey = ""
+                        viewModel.clearSavedKey = true
+                        viewModel.resetSetupModels()
+                    }
+                    .accessibilityLabel("清除已保存的 API Key")
                 }
                 Toggle("支持流式输出", isOn: $viewModel.supportsStreaming)
             }
@@ -393,6 +403,7 @@ public final class ProviderEditViewModel: ObservableObject {
     @Published var name = ""
     @Published var baseURLString = ""
     @Published var apiKey = ""
+    @Published var clearSavedKey = false
     @Published var supportsStreaming = true
     @Published var temperature: Double = 0.7
     @Published var topP: Double = 1.0
@@ -448,6 +459,11 @@ public final class ProviderEditViewModel: ObservableObject {
         enableThinking = provider.defaultParameters.enableThinking
         customHeaders = SecretRedactor.safeMetadataHeaders(provider.customHeaders)
             .sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }.joined(separator: "\n")
+    }
+
+    var originChanged: Bool {
+        guard let original, case .success(let url) = BaseURLNormalizer.validate(baseURLString) else { return false }
+        return !ServiceConfiguration.sameOrigin(original.baseURL, url)
     }
 
     public var isValid: Bool {
@@ -538,9 +554,10 @@ public final class ProviderEditViewModel: ObservableObject {
             }
             let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
             try await services.save(
-                provider, enteredKey: apiKey, previousURL: original?.baseURL, models: models
+                provider, enteredKey: apiKey, previousURL: original?.baseURL, clearSavedKey: clearSavedKey, models: models
             )
-            original = provider
+            original = try? await container.configurationStore.fetchProviders().first { $0.id == provider.id }
+            clearSavedKey = false
             apiKey = ""
             if let model {
                 container.preferencesStore.update { $0.defaultModelID = model.id }
@@ -599,7 +616,9 @@ public final class ProviderEditViewModel: ObservableObject {
         guard let container else { throw APIError.notConfigured }
         let provider = try draftProvider()
         let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
-        let key = try services.credential(for: provider, entered: apiKey, previousURL: original?.baseURL)
+        let key = try services.credential(
+            for: provider, entered: apiKey, previousURL: original?.baseURL, clearSavedKey: clearSavedKey
+        )
         return (provider, key)
     }
 }

@@ -12,6 +12,8 @@ public struct APIProvider: Identifiable, Codable, Hashable, Sendable {
     public var baseURL: URL
     /// Keychain identifier, usually `SecretStore.apiKeyReference(for:)`.
     public var apiKeyReference: String
+    /// nil indicates a configuration written before credential status was persisted.
+    public var hasAPIKey: Bool?
     public var customHeaders: [String: String]
     public var timeoutSeconds: Double
     public var defaultModelID: String?
@@ -31,6 +33,7 @@ public struct APIProvider: Identifiable, Codable, Hashable, Sendable {
         name: String,
         baseURL: URL,
         apiKeyReference: String = "",
+        hasAPIKey: Bool? = nil,
         customHeaders: [String: String] = [:],
         timeoutSeconds: Double = 60,
         defaultModelID: String? = nil,
@@ -47,6 +50,7 @@ public struct APIProvider: Identifiable, Codable, Hashable, Sendable {
         self.name = name
         self.baseURL = baseURL
         self.apiKeyReference = apiKeyReference
+        self.hasAPIKey = hasAPIKey
         self.customHeaders = customHeaders
         self.timeoutSeconds = timeoutSeconds
         self.defaultModelID = defaultModelID

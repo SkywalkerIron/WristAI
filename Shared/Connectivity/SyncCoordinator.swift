@@ -127,9 +127,8 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                           current.updatedAt == provider.updatedAt else {
                         throw PeerSyncError.rejected("服务在同步期间发生变更，请重新同步。")
                     }
-                    guard let key = try secrets.get(provider.apiKeyReference), !key.isEmpty else {
-                        throw APIError.missingAPIKey
-                    }
+                    guard current.hasAPIKey != false,
+                          let key = try secrets.get(provider.apiKeyReference), !key.isEmpty else { continue }
                     let payload = APIKeyPayload(
                         providerID: provider.id,
                         reference: provider.apiKeyReference,
@@ -405,7 +404,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
             }
             do {
                 if let local = existing.first(where: { $0.id == winner.id }),
-                   !ServiceConfiguration.sameOrigin(local.baseURL, winner.baseURL) {
+                   winner.hasAPIKey == false || !ServiceConfiguration.sameOrigin(local.baseURL, winner.baseURL) {
                     try secrets.remove(local.apiKeyReference)
                 }
                 try await configurationStore.saveProvider(Self.sanitized(winner))
@@ -575,6 +574,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
             }
             guard let provider = providers.first(where: { $0.id == payload.providerID }),
                   provider.apiKeyReference == payload.reference,
+                  provider.hasAPIKey != false,
                   let version = payload.providerUpdatedAt,
                   abs(provider.updatedAt.timeIntervalSince(version)) < 0.001,
                   !payload.apiKey.isEmpty else {

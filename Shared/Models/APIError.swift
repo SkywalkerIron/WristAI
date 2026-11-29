@@ -34,7 +34,7 @@ public enum APIError: Error, Equatable, Sendable {
         case .insecureEndpoint:
             return "API 地址需要使用 HTTPS。请在服务设置中填写支持 HTTPS 的地址后重试。"
         case .missingAPIKey:
-            return "尚未配置 API Key"
+            return "该服务需要 API Key，请在服务设置里填写"
         case .invalidResponse:
             return "服务器返回了无法识别的内容"
         case .http(let status, let message):
@@ -87,7 +87,8 @@ public enum APIError: Error, Equatable, Sendable {
     }
 
     /// Maps an HTTP status plus response body onto a typed error.
-    public static func from(status: Int, body: String?) -> APIError {
+    public static func from(status: Int, body: String?, hasAPIKey: Bool = true) -> APIError {
+        if !hasAPIKey && (status == 401 || status == 403) { return .missingAPIKey }
         switch status {
         case 400, 422:
             // Proxies and some compatible servers report protocol level
@@ -95,7 +96,7 @@ public enum APIError: Error, Equatable, Sendable {
             if let kind = classify(body: body) {
                 switch kind {
                 case .model: return .modelNotFound("unknown")
-                case .authentication: return .unauthorized
+                case .authentication: return hasAPIKey ? .unauthorized : .missingAPIKey
                 case .quota: return .insufficientQuota
                 case .contextLength: return .payloadTooLarge
                 }

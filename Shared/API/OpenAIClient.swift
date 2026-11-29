@@ -264,7 +264,6 @@ public struct OpenAIClient: AIChatProviding {
         acceptsEventStream: Bool,
         timeoutOverride: Double? = nil
     ) throws -> URLRequest {
-        guard !apiKey.isEmpty else { throw APIError.missingAPIKey }
         let normalizer = BaseURLNormalizer(url: provider.baseURL)
         var request = URLRequest(url: try normalizer.endpointURL(for: endpoint))
         request.httpMethod = body == nil ? "GET" : "POST"
@@ -276,7 +275,10 @@ public struct OpenAIClient: AIChatProviding {
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(acceptsEventStream ? "text/event-stream" : "application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
         if acceptsEventStream {
             // Some proxies buffer an event stream unless told otherwise.
             request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
@@ -323,7 +325,7 @@ public struct OpenAIClient: AIChatProviding {
     private static func ensureSuccess(_ response: HTTPURLResponse, data: Data, request: URLRequest) throws {
         guard (200..<300).contains(response.statusCode) else {
             let detail = request.redactingCredential(in: String(decoding: data, as: UTF8.self))
-            throw APIError.from(status: response.statusCode, body: detail)
+            throw APIError.from(status: response.statusCode, body: detail, hasAPIKey: request.hasAPIKey)
         }
     }
 
@@ -382,7 +384,7 @@ public struct OpenAIClient: AIChatProviding {
         let key = (error.code ?? error.type)?.lowercased() ?? ""
         switch key {
         case "invalid_api_key", "invalid_api_key_error", "authentication_error":
-            return .unauthorized
+            return apiKey.isEmpty ? .missingAPIKey : .unauthorized
         case "insufficient_quota", "insufficient_user_quota", "billing_hard_limit_reached":
             return .insufficientQuota
         case "model_not_found", "model_not_available", "model_decommissioned":
@@ -399,7 +401,7 @@ public struct OpenAIClient: AIChatProviding {
         if let message = error.message {
             let lowered = message.lowercased()
             if lowered.contains("invalid api key") || lowered.contains("incorrect api key") {
-                return .unauthorized
+                return apiKey.isEmpty ? .missingAPIKey : .unauthorized
             }
             if lowered.contains("context length") || lowered.contains("maximum context")
                 || lowered.contains("too many tokens") || lowered.contains("prompt is too long") {

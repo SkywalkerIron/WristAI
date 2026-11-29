@@ -79,6 +79,7 @@ final class ProviderRecord {
     var name: String
     var baseURLString: String
     var apiKeyReference: String
+    var hasAPIKey: Bool?
     var customHeadersJSON: Data
     var timeoutSeconds: Double
     var defaultModelID: String?
@@ -91,7 +92,7 @@ final class ProviderRecord {
     var updatedAt: Date
     var isArchived: Bool
 
-    init(id: UUID, name: String, baseURLString: String, apiKeyReference: String,
+    init(id: UUID, name: String, baseURLString: String, apiKeyReference: String, hasAPIKey: Bool?,
          customHeadersJSON: Data, timeoutSeconds: Double, defaultModelID: String?,
          parametersJSON: Data, supportsStreaming: Bool, isReasoningCapable: Bool,
          modelsEndpointAvailable: Bool, sortOrder: Int, createdAt: Date, updatedAt: Date,
@@ -100,6 +101,7 @@ final class ProviderRecord {
         self.name = name
         self.baseURLString = baseURLString
         self.apiKeyReference = apiKeyReference
+        self.hasAPIKey = hasAPIKey
         self.customHeadersJSON = customHeadersJSON
         self.timeoutSeconds = timeoutSeconds
         self.defaultModelID = defaultModelID
@@ -289,6 +291,7 @@ extension ProviderRecord {
             name: provider.name,
             baseURLString: provider.baseURL.absoluteString,
             apiKeyReference: provider.apiKeyReference,
+            hasAPIKey: provider.hasAPIKey,
             customHeadersJSON: (try? AppJSON.encode(provider.customHeaders)) ?? Data("{}".utf8),
             timeoutSeconds: provider.timeoutSeconds,
             defaultModelID: provider.defaultModelID,
@@ -307,6 +310,7 @@ extension ProviderRecord {
         name = provider.name
         baseURLString = provider.baseURL.absoluteString
         apiKeyReference = provider.apiKeyReference
+        hasAPIKey = provider.hasAPIKey
         customHeadersJSON = (try? AppJSON.encode(provider.customHeaders)) ?? Data("{}".utf8)
         timeoutSeconds = provider.timeoutSeconds
         defaultModelID = provider.defaultModelID
@@ -328,6 +332,7 @@ extension ProviderRecord {
             name: name,
             baseURL: url,
             apiKeyReference: apiKeyReference,
+            hasAPIKey: hasAPIKey,
             customHeaders: headers,
             timeoutSeconds: timeoutSeconds,
             defaultModelID: defaultModelID,

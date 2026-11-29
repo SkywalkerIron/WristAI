@@ -284,27 +284,53 @@ final class OpenAIClientTests: XCTestCase {
         XCTAssertEqual(request.value(forHTTPHeaderField: "Accept"), "application/json")
     }
 
-    func testMissingAPIKeyFailsBeforeHittingTransport() async {
-        let transport = MockTransport()
+    func testUnauthenticatedModelsAndConnectivityOmitAuthorization() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/v1/models"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let transport = MockTransport(data: (Data(#"{"data":[{"id":"chat-model"}]}"#.utf8), response))
         let client = OpenAIClient(transport: transport)
-        let provider = APIProvider(name: "test", baseURL: URL(string: "https://example.com")!, apiKeyReference: "test")
-        let request = ChatRequest(
-            provider: provider,
-            apiKey: "",
-            model: ModelIdentifier(providerID: provider.id, modelID: "gpt-4o-mini"),
-            messages: [ConversationMessage(role: .user, content: "Hi")],
-            parameters: .default,
-            stream: false
-        )
-
-        do {
-            _ = try await client.complete(request: request)
-            XCTFail("Expected missingAPIKey")
-        } catch let error as APIError {
-            XCTAssertEqual(error, .missingAPIKey)
-        } catch {
-            XCTFail("Expected APIError, got \(error)")
+        let provider = APIProvider(name: "test", baseURL: url)
+        let models = try await client.fetchModels(provider: provider, apiKey: "")
+        let result = try await client.test(provider: provider, apiKey: "")
+        XCTAssertEqual(models.map(\.modelID), ["chat-model"])
+        XCTAssertEqual(result.modelCount, 1)
+        XCTAssertEqual(transport.recordedRequests.count, 2)
+        for request in transport.recordedRequests {
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
         }
-        XCTAssertTrue(transport.recordedRequests.isEmpty, "缺少 API Key 时不应发出请求")
+    }
+
+    func testUnauthenticatedChatCompletesWithoutAuthorization() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/v1/chat/completions"))
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let data = Data(#"{"choices":[{"message":{"role":"assistant","content":"Hello"}}]}"#.utf8)
+        let transport = MockTransport(data: (data, response))
+        let client = OpenAIClient(transport: transport)
+        let provider = APIProvider(name: "test", baseURL: url)
+        let result = try await client.complete(request: ChatRequest(
+            provider: provider, apiKey: "", model: ModelIdentifier(providerID: provider.id, modelID: "chat-model"),
+            messages: [ConversationMessage(role: .user, content: "Hi")], parameters: .default, stream: false
+        ))
+        XCTAssertEqual(result.content, "Hello")
+        XCTAssertNil(try XCTUnwrap(transport.recordedRequests.first).value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testAuthenticationFailuresDistinguishMissingAndInvalidKeys() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.com/v1/models"))
+        let provider = APIProvider(name: "test", baseURL: url)
+        let cases: [(Int, String, APIError)] = [
+            (401, "", .missingAPIKey), (403, "", .missingAPIKey), (401, "fixture-key", .unauthorized)
+        ]
+        for (status, key, expected) in cases {
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+            let transport = MockTransport(data: (Data(), response))
+            do {
+                _ = try await OpenAIClient(transport: transport).test(provider: provider, apiKey: key)
+                XCTFail("Expected HTTP \(status) to fail")
+            } catch {
+                XCTAssertEqual(error as? APIError, expected)
+            }
+        }
+        XCTAssertEqual(APIError.missingAPIKey.errorDescription, "该服务需要 API Key，请在服务设置里填写")
     }
 }

@@ -71,7 +71,7 @@ public struct URLSessionTransport: HTTPTransport {
                 if raw.count > 65_536 { break }
             }
             let detail = request.redactingCredential(in: String(decoding: raw, as: UTF8.self))
-            throw APIError.from(status: http.statusCode, body: detail)
+            throw APIError.from(status: http.statusCode, body: detail, hasAPIKey: request.hasAPIKey)
         }
         return .urlSession(bytes)
     }
@@ -93,6 +93,9 @@ private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 extension URLRequest {
+    var hasAPIKey: Bool { value(forHTTPHeaderField: "Authorization") != nil }
+
+
     func redactingCredential(in text: String) -> String {
         let authorization = value(forHTTPHeaderField: "Authorization") ?? ""
         let key = authorization.hasPrefix("Bearer ") ? String(authorization.dropFirst(7)) : ""

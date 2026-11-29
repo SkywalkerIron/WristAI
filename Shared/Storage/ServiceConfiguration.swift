@@ -12,30 +12,36 @@ public struct ServiceConfiguration {
         self.secrets = secrets
     }
 
-    public func credential(for provider: APIProvider, entered: String = "", previousURL: URL? = nil) throws -> String {
+    public func credential(
+        for provider: APIProvider, entered: String = "", previousURL: URL? = nil, clearSavedKey: Bool = false
+    ) throws -> String {
         let key = entered.trimmingCharacters(in: .whitespacesAndNewlines)
         if !key.isEmpty { return key }
-        if let previousURL, !Self.sameOrigin(previousURL, provider.baseURL) {
-            throw SetupError.keyRequiredForNewOrigin
-        }
-        guard let saved = try secrets.get(provider.apiKeyReference), !saved.isEmpty else {
-            throw APIError.missingAPIKey
-        }
-        return saved
+        if clearSavedKey || provider.hasAPIKey == false { return "" }
+        if let previousURL, !Self.sameOrigin(previousURL, provider.baseURL) { return "" }
+        return try secrets.get(provider.apiKeyReference) ?? ""
     }
 
     public func save(
         _ provider: APIProvider,
         enteredKey: String,
         previousURL: URL? = nil,
+        clearSavedKey: Bool = false,
         models: [AIModel] = []
     ) async throws {
         _ = try BaseURLNormalizer.validate(provider.baseURL.absoluteString).get()
-        let key = try credential(for: provider, entered: enteredKey, previousURL: previousURL)
+        let key = try credential(for: provider, entered: enteredKey, previousURL: previousURL, clearSavedKey: clearSavedKey)
+        var provider = provider
+        provider.hasAPIKey = !key.isEmpty
         let oldKey = try secrets.get(provider.apiKeyReference)
-        let changedKey = oldKey != key
+        let newKey = key.isEmpty ? nil : key
+        let changedKey = oldKey != newKey
         if changedKey {
-            try secrets.set(key, for: provider.apiKeyReference)
+            if let newKey {
+                try secrets.set(newKey, for: provider.apiKeyReference)
+            } else {
+                try secrets.remove(provider.apiKeyReference)
+            }
         }
 
         do {
@@ -61,22 +67,14 @@ public struct ServiceConfiguration {
         let providerIDs = Set(models.map(\.providerID))
         var ready: Set<UUID> = []
         var providerDefaults: Set<ModelIdentifier> = []
-        var keychainError: Error?
         for provider in try await store.fetchProviders()
         where providerIDs.contains(provider.id) && !provider.isArchived {
             guard case .success = BaseURLNormalizer.validate(provider.baseURL.absoluteString) else { continue }
-            do {
-                if let key = try secrets.get(provider.apiKeyReference), !key.isEmpty {
-                    ready.insert(provider.id)
-                    if let modelID = provider.defaultModelID {
-                        providerDefaults.insert(ModelIdentifier(providerID: provider.id, modelID: modelID))
-                    }
-                }
-            } catch {
-                keychainError = error
+            ready.insert(provider.id)
+            if let modelID = provider.defaultModelID {
+                providerDefaults.insert(ModelIdentifier(providerID: provider.id, modelID: modelID))
             }
         }
-        if ready.isEmpty, let keychainError { throw keychainError }
         let available = models.filter { ready.contains($0.providerID) }
         return available.filter { providerDefaults.contains($0.id) }
             + available.filter { !providerDefaults.contains($0.id) }
@@ -85,17 +83,18 @@ public struct ServiceConfiguration {
     static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
         lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
             && lhs.host?.lowercased() == rhs.host?.lowercased()
-            && (lhs.port ?? 443) == (rhs.port ?? 443)
+            && (lhs.port ?? defaultPort(lhs)) == (rhs.port ?? defaultPort(rhs))
+    }
+
+    private static func defaultPort(_ url: URL) -> Int {
+        url.scheme?.lowercased() == "http" ? 80 : 443
     }
 
     private enum SetupError: LocalizedError {
-        case keyRequiredForNewOrigin
         case credentialRollbackFailed
 
         var errorDescription: String? {
             switch self {
-            case .keyRequiredForNewOrigin:
-                return "服务域名、协议或端口已变更。请填写适用于该地址的 API Key。"
             case .credentialRollbackFailed:
                 return "保存配置失败，且钥匙串恢复失败。请重新打开该服务并检查 API Key。"
             }

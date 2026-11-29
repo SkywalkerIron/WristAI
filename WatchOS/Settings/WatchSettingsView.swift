@@ -95,7 +95,7 @@ struct WatchServiceListView: View {
                 Button("重试") { Task { await reload() } }
             }
             if providers.isEmpty {
-                Text("输入服务商提供的 HTTPS 地址、API Key 和模型 ID。")
+                Text("输入服务商提供的地址和模型 ID。API Key 可选。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -144,6 +144,7 @@ struct WatchServiceEditor: View {
     @State private var modelID: String
     @State private var streaming: Bool
     @State private var apiKey = ""
+    @State private var clearSavedKey = false
     @State private var busy = false
     @State private var status: String?
     @State private var isError = false
@@ -166,7 +167,23 @@ struct WatchServiceEditor: View {
             Section {
                 TextField("名称", text: $name)
                 TextField("HTTPS 地址", text: $baseURL)
-                SecureField(provider == nil ? "API Key" : "API Key（留空保留）", text: $apiKey)
+                SecureField("API Key（可选）", text: $apiKey)
+                if let provider {
+                    if case .success(let url) = BaseURLNormalizer.validate(baseURL),
+                       !ServiceConfiguration.sameOrigin(provider.baseURL, url) {
+                        Text("地址已更改，如需鉴权请重新输入 Key。").font(.footnote)
+                    } else if clearSavedKey {
+                        Text("保存时将清除已保存的 API Key。").font(.footnote)
+                    } else {
+                        Text("留空保留已保存的 Key。").font(.footnote)
+                    }
+                    if !clearSavedKey {
+                        Button("清除 Key", role: .destructive) {
+                            apiKey = ""
+                            clearSavedKey = true
+                        }
+                    }
+                }
                 TextField("模型 ID", text: $modelID)
                 Toggle("流式回复", isOn: $streaming)
             }
@@ -225,7 +242,9 @@ struct WatchServiceEditor: View {
                 draft.updatedAt = Date()
 
                 if test {
-                    let key = try services.credential(for: draft, entered: apiKey, previousURL: provider?.baseURL)
+                    let key = try services.credential(
+                        for: draft, entered: apiKey, previousURL: provider?.baseURL, clearSavedKey: clearSavedKey
+                    )
                     let result = try await container.client.test(provider: draft, apiKey: key)
                     status = result.message ?? "服务已响应，返回 \(result.modelCount) 个模型。"
                     isError = false
@@ -237,7 +256,7 @@ struct WatchServiceEditor: View {
                     model.isHidden = false
                     model.modifiedAt = Date()
                     try await services.save(
-                        draft, enteredKey: apiKey, previousURL: provider?.baseURL, models: [model]
+                        draft, enteredKey: apiKey, previousURL: provider?.baseURL, clearSavedKey: clearSavedKey, models: [model]
                     )
                     apiKey = ""
                     container.preferencesStore.update { $0.defaultModelID = identifier }

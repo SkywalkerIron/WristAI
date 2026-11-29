@@ -132,12 +132,11 @@ public final class ChatService: Sendable {
         // paste the key again.
         let apiKey: String
         do {
-            apiKey = try secrets.get(provider.apiKeyReference) ?? ""
+            apiKey = provider.hasAPIKey == false ? "" : try secrets.get(provider.apiKeyReference) ?? ""
         } catch {
             logger.error("keychain read failed: \(error)")
             throw APIError.network("无法读取 API Key（\(error.localizedDescription)）")
         }
-        guard !apiKey.isEmpty else { throw APIError.missingAPIKey }
 
         let parameters = request.model.parameterOverrides.merged(over: provider.defaultParameters)
 
