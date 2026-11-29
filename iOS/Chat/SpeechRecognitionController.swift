@@ -8,7 +8,7 @@ enum SpeechRecognitionEvent: Sendable {
 }
 
 @MainActor
-protocol SpeechRecognizing {
+protocol DictationRecognizing {
     func authorize() async throws
     func start(deliver: @escaping @MainActor (SpeechRecognitionEvent) -> Void) throws
     func finishAudio()
@@ -24,12 +24,12 @@ final class SpeechRecognitionController: ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published var error: String?
 
-    private let recognizer: any SpeechRecognizing
+    private let recognizer: any DictationRecognizing
     private var attempt: UUID?
     private var pending: Task<Void, Never>?
     private var onText: ((String, Bool) -> Void)?
 
-    init(recognizer: any SpeechRecognizing) {
+    init(recognizer: any DictationRecognizing) {
         self.recognizer = recognizer
     }
 

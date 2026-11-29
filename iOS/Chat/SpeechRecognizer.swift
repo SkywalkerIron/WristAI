@@ -2,7 +2,7 @@ import AVFoundation
 import Speech
 
 @MainActor
-final class SpeechRecognizer: SpeechRecognizing {
+final class SpeechRecognizer: DictationRecognizing {
     private let audioEngine = AVAudioEngine()
     private var recognizer: SFSpeechRecognizer?
     private var request: SFSpeechAudioBufferRecognitionRequest?

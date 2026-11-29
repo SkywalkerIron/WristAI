@@ -104,7 +104,7 @@ final class SpeechRecognitionControllerTests: XCTestCase {
 }
 
 @MainActor
-private final class MockSpeechRecognizer: SpeechRecognizing {
+private final class MockSpeechRecognizer: DictationRecognizing {
     var deliver: (@MainActor (SpeechRecognitionEvent) -> Void)?
     var audioStops = 0
     var cancellations = 0
