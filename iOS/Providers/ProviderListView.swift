@@ -405,6 +405,7 @@ public final class ProviderEditViewModel: ObservableObject {
     @Published var isTesting = false
     @Published var isSaving = false
     @Published var setupModels: [AIModel] = []
+    private var setupEndpointUnavailable = false
     @Published var selectedSetupModelID: ModelIdentifier?
     @Published var manualModelID = ""
     @Published var overrideTemperature = false
@@ -529,11 +530,15 @@ public final class ProviderEditViewModel: ObservableObject {
             }
             if let model {
                 provider.defaultModelID = model.modelID
-                if setupModels.isEmpty { provider.modelsEndpointAvailable = false }
+                provider.modelsEndpointAvailable = !setupEndpointUnavailable
+            }
+            var models = setupModels
+            if let model, !models.contains(where: { $0.id == model.id }) {
+                models.append(model)
             }
             let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
             try await services.save(
-                provider, enteredKey: apiKey, previousURL: original?.baseURL, models: model.map { [$0] } ?? []
+                provider, enteredKey: apiKey, previousURL: original?.baseURL, models: models
             )
             original = provider
             apiKey = ""
@@ -565,8 +570,7 @@ public final class ProviderEditViewModel: ObservableObject {
         guard let container, !isTesting else { return }
         isTesting = true
         error = nil
-        setupModels = []
-        selectedSetupModelID = nil
+        resetSetupModels()
         defer { isTesting = false }
         do {
             let (provider, key) = try connectionDetails()
@@ -577,6 +581,7 @@ public final class ProviderEditViewModel: ObservableObject {
         } catch {
             switch error as? APIError {
             case .http(status: 404, message: _), .http(status: 405, message: _), .modelNotFound:
+                setupEndpointUnavailable = true
                 self.error = "服务器已响应。请从服务商处取得模型 ID 并手动填写。"
             default:
                 self.error = error.localizedDescription
@@ -585,6 +590,7 @@ public final class ProviderEditViewModel: ObservableObject {
     }
 
     func resetSetupModels() {
+        setupEndpointUnavailable = false
         setupModels = []
         selectedSetupModelID = nil
     }

@@ -316,7 +316,7 @@ public struct OpenAIClient: AIChatProviding {
             stop: parameters.stop,
             reasoningEffort: parameters.reasoningEffort,
             extra: extra,
-            streamOptions: stream ? StreamOptionsDTO(includeUsage: true) : nil
+            streamOptions: nil
         )
     }
 

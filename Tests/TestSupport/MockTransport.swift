@@ -1,29 +1,24 @@
 import Foundation
 import XCTest
 
-/// Stub `HTTPTransport` for the request/response (data) path.
-///
-/// `bytes(for:)` deliberately cannot be stubbed: `URLSession.AsyncBytes` has no
-/// public initialiser, so `OpenAIClient.stream(request:)` cannot be exercised
-/// through this seam. The streaming pipeline is covered at the parser level
-/// instead — see `Tests/SSETests/SSEStreamPipelineTests.swift` and the gap
-/// documented in `Docs/TEST_PLAN.md`.
+/// Records HTTP requests and supplies fixture data or SSE bytes.
 final class MockTransport: HTTPTransport, @unchecked Sendable {
     enum Failure: Error, Equatable {
         case noStubbedResponse
-        case streamingNotStubbable
     }
 
     var dataResponse: (Data, HTTPURLResponse)?
     var error: Error?
+    var streamResponse: HTTPResponseBytes?
 
     /// Every request that reached the transport, in order. Lets tests assert on
     /// the resolved URL, method and headers without a real network stack.
     private(set) var recordedRequests: [URLRequest] = []
 
-    init(data: (Data, HTTPURLResponse)? = nil, error: Error? = nil) {
+    init(data: (Data, HTTPURLResponse)? = nil, error: Error? = nil, stream: HTTPResponseBytes? = nil) {
         self.dataResponse = data
         self.error = error
+        self.streamResponse = stream
     }
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -33,9 +28,10 @@ final class MockTransport: HTTPTransport, @unchecked Sendable {
         return dataResponse
     }
 
-    func bytes(for request: URLRequest) async throws -> URLSession.AsyncBytes {
+    func bytes(for request: URLRequest) async throws -> HTTPResponseBytes {
         recordedRequests.append(request)
         if let error { throw error }
-        throw Failure.streamingNotStubbable
+        guard let streamResponse else { throw Failure.noStubbedResponse }
+        return streamResponse
     }
 }

@@ -34,6 +34,10 @@ struct WatchPromptEditor: View {
         NavigationStack {
             Form {
                 TextField("问题", text: $text)
+                if title == "文字输入" {
+                    Text("点按问题栏选择键盘、手写或麦克风。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Button("发送") {
                     onSend(text.trimmingCharacters(in: .whitespacesAndNewlines))
                     dismiss()

@@ -113,7 +113,9 @@ public struct SimpleMarkdown: Sendable {
                let labelRange = Range(match.range(at: 6), in: text),
                let urlRange = Range(match.range(at: 7), in: text) {
                 var link = AttributedString(String(text[labelRange]))
-                if let url = URL(string: String(text[urlRange])) {
+                if let url = URL(string: String(text[urlRange])),
+                   let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+                   url.host != nil, url.user == nil, url.password == nil {
                     link.link = url
                 }
                 result.append(link)

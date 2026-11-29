@@ -1,14 +1,7 @@
 import Foundation
 import XCTest
 
-/// Exercises the byte → line → event pipeline that `OpenAIClient.stream` drives.
-///
-/// `HTTPTransport.bytes(for:)` returns `URLSession.AsyncBytes`, which has no
-/// public initialiser, so the transport cannot be stubbed and `stream()` itself
-/// has no unit test (see `Docs/TEST_PLAN.md`). Everything that can silently
-/// break in streaming — packet boundaries, split UTF-8, CRLF, blank-line
-/// dispatch, `[DONE]`, EOF flush — lives in `SSELineDecoder` + `SSEParser`, and
-/// this test feeds them byte by byte exactly like the client does.
+/// Exercises chunk boundaries at the byte-to-event parser layer.
 final class SSEStreamPipelineTests: XCTestCase {
 
     /// Mirrors the loop in `OpenAIClient.stream`: bytes arrive one at a time and

@@ -19,6 +19,7 @@ struct WatchHomeView: View {
     @State private var error: String?
     @State private var quickAction: WatchQuickActions.Action?
     @State private var refreshID = UUID()
+    @State private var lastSyncHaptic = Date.distantPast
 
     var body: some View {
         NavigationStack {
@@ -96,7 +97,10 @@ struct WatchHomeView: View {
             .onChange(of: preferences.preferences.defaultAssistantID) { refreshID = UUID() }
             .onChange(of: sync.lastSyncAt) {
                 refreshID = UUID()
-                WatchPromptInput.play(.success, preferences: preferences.preferences)
+                if Date().timeIntervalSince(lastSyncHaptic) > 3 {
+                    lastSyncHaptic = Date()
+                    WatchPromptInput.play(.success, preferences: preferences.preferences)
+                }
             }
             .onReceive(shortcuts.$action) { action in
                 guard action != nil else { return }

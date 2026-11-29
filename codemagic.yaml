@@ -37,7 +37,9 @@ workflows:
           set -euo pipefail
           cd "$CM_BUILD_DIR"
           xcodebuild -list -project WristAI.xcodeproj
-          python3 scripts/check_signing.py
+          python3 -m venv build/signing-check
+          build/signing-check/bin/python -m pip install --disable-pip-version-check "PyYAML>=6,<7"
+          build/signing-check/bin/python scripts/check_signing.py
       - name: "编译与测试（汇总全部错误）"
         script: |
           # 一次构建里跑完三个 target：任一失败只记录，最后统一退出，

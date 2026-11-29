@@ -50,7 +50,8 @@ public final class AppContainer: ObservableObject {
             chatStore: chatStore,
             configurationStore: configurationStore,
             secrets: secrets,
-            preferences: preferencesStore
+            preferences: preferencesStore,
+            persistentStorageAvailable: stores.persistenceWarning == nil
         )
         self.secrets = secrets
         self.chatStore = chatStore

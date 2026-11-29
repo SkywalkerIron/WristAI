@@ -25,6 +25,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     private let configurationStore: any ConfigurationStore
     private let secrets: any SecretStore
     private let preferences: PreferencesStore
+    private let persistentStorageAvailable: Bool
     private let logger = AppLogger(category: "Sync")
 
     /// Last time a full snapshot was generated, to throttle auto-syncs.
@@ -55,13 +56,15 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         chatStore: any ChatStore,
         configurationStore: any ConfigurationStore,
         secrets: any SecretStore,
-        preferences: PreferencesStore
+        preferences: PreferencesStore,
+        persistentStorageAvailable: Bool = true
     ) {
         self.link = link
         self.chatStore = chatStore
         self.configurationStore = configurationStore
         self.secrets = secrets
         self.preferences = preferences
+        self.persistentStorageAvailable = persistentStorageAvailable
         super.init()
         link.delegate = self
         // When the concrete link supports it, apply through the async hook so
@@ -86,6 +89,10 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
 
     /// Sends the full configuration (no secrets) plus all API keys.
     public func pushConfiguration() {
+        guard persistentStorageAvailable else {
+            lastConfigurationError = "本地持久化存储不可用。重新打开 App 后再同步。"
+            return
+        }
         guard !pendingSync else { return }
         dataVersion += 1
         let version = dataVersion
@@ -174,7 +181,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
 
     /// Queue a finalized turn through WatchConnectivity's background transport.
     public func pushChatChanges(sessionID: UUID, since date: Date) {
-        guard preferences.preferences.syncChatHistory else { return }
+        guard persistentStorageAvailable, preferences.preferences.syncChatHistory else { return }
         Task {
             do {
                 guard let session = try await chatStore.fetchSession(id: sessionID) else { return }
@@ -192,7 +199,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     }
 
     public func pushDeletedSession(id: UUID) {
-        guard preferences.preferences.syncChatHistory else { return }
+        guard persistentStorageAvailable, preferences.preferences.syncChatHistory else { return }
         link.send(makeEnvelope(
             .incremental, version: dataVersion, payload: SyncPayload(deletedSessionIDs: [id])
         ))
@@ -200,7 +207,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
 
     /// Sends the full chat history, chunked into envelopes below the size limit.
     public func pushChatHistory() {
-        guard preferences.preferences.syncChatHistory else { return }
+        guard persistentStorageAvailable, preferences.preferences.syncChatHistory else { return }
         let version = dataVersion
         Task {
             let sessions = (try? await chatStore.fetchSessions()) ?? []
@@ -334,6 +341,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         // Our own broadcasts are echoed back by WatchConnectivity; applying
         // them would duplicate history and bump versions on both sides.
         guard envelope.deviceID != link.deviceID else { return nil }
+        guard persistentStorageAvailable else { return "接收端的本地持久化存储不可用。" }
         guard !appliedEnvelopeIDs.contains(envelope.id) else { return nil }
         let failure: String?
         switch envelope.kind {

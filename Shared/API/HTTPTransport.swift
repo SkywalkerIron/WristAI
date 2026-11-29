@@ -4,7 +4,39 @@ import Foundation
 /// mock transport without touching the network stack.
 public protocol HTTPTransport: Sendable {
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse)
-    func bytes(for request: URLRequest) async throws -> URLSession.AsyncBytes
+    func bytes(for request: URLRequest) async throws -> HTTPResponseBytes
+}
+
+
+/// Keeps URLSession's pull-based byte iteration while allowing fixture streams.
+public enum HTTPResponseBytes: AsyncSequence, Sendable {
+    case urlSession(URLSession.AsyncBytes)
+    case injected(AsyncThrowingStream<UInt8, Error>)
+
+    public enum AsyncIterator: AsyncIteratorProtocol {
+        case urlSession(URLSession.AsyncBytes.AsyncIterator)
+        case injected(AsyncThrowingStream<UInt8, Error>.AsyncIterator)
+
+        public mutating func next() async throws -> UInt8? {
+            switch self {
+            case .urlSession(var iterator):
+                let byte = try await iterator.next()
+                self = .urlSession(iterator)
+                return byte
+            case .injected(var iterator):
+                let byte = try await iterator.next()
+                self = .injected(iterator)
+                return byte
+            }
+        }
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator {
+        switch self {
+        case .urlSession(let bytes): return .urlSession(bytes.makeAsyncIterator())
+        case .injected(let bytes): return .injected(bytes.makeAsyncIterator())
+        }
+    }
 }
 
 public struct URLSessionTransport: HTTPTransport {
@@ -26,7 +58,7 @@ public struct URLSessionTransport: HTTPTransport {
         return (data, http)
     }
 
-    public func bytes(for request: URLRequest) async throws -> URLSession.AsyncBytes {
+    public func bytes(for request: URLRequest) async throws -> HTTPResponseBytes {
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw APIError.invalidResponse
@@ -41,7 +73,7 @@ public struct URLSessionTransport: HTTPTransport {
             let detail = request.redactingCredential(in: String(decoding: raw, as: UTF8.self))
             throw APIError.from(status: http.statusCode, body: detail)
         }
-        return bytes
+        return .urlSession(bytes)
     }
 }
 
