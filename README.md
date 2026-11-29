@@ -13,7 +13,7 @@ Apple Watch 上选择「手动配置 → 添加服务」，填写名称、HTTPS 
 ## 安装与验证
 
 - 侧载 IPA 用免签名工作流归档，包含 iPhone App 与嵌套的 Watch App。SideStore 的官方流程仅覆盖 iPhone 安装和续签。安装手表推荐使用 Xcode 与 Apple Account，免费 Personal Team 的描述文件有效期为 7 天。步骤见 [签名与安装指南](Docs/SIGNING_GUIDE.md)。
-- v2 产品源码在 Codemagic `validate` #14 中通过双端编译和 109 项测试。`ipa-sideload` #3 产出 `WristAI-v2-unsigned.ipa`。归档详情、后续验证与真机范围见 [开发报告](Docs/DEVELOPMENT_REPORT.md) 与 [已知问题](Docs/KNOWN_ISSUES.md)。
+- v2 产品源码在 Codemagic `validate` #15 中通过双端编译和 110 项测试。`ipa-sideload` #3 产出 `WristAI-v2-unsigned.ipa`。归档详情、后续验证与真机范围见 [开发报告](Docs/DEVELOPMENT_REPORT.md) 与 [已知问题](Docs/KNOWN_ISSUES.md)。
 
 ## 工程
 

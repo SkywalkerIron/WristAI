@@ -49,6 +49,7 @@
 | `6b0b942d9491bc104972f846` | `validate` #13 | `ac252b6` | iOS、watchOS 编译成功，朗读队列未推进的断言失败 | 107 / 108 |
 | `6b0b95579491bc104972f88d` | `validate` #14 | `e8c2de3` | iOS、watchOS、Widget 编译和测试通过，生成测试摘要 | 109 / 109 |
 | `6b0b960e9491bc104972f8b5` | `ipa-sideload` #3 | `e8c2de3` | 免签名归档与嵌套校验通过 | 工作流不运行 XCTest |
+| `6b0b96ca9491bc104972f8d6` | `validate` #15 | `8e298a3` | iOS、watchOS、Widget 编译通过。新增的 SwiftData 磁盘重开测试通过 | 110 / 110 |
 
 连接 Codemagic MCP 的预设启动环境最初收到 HTTP 401。改为使用工作区中现有凭证启动同一 MCP 的 stdio 入口后成功，工具授权只覆盖 `master` 的 `validate` 和 `ipa-sideload`，并且同一时间只运行一个构建。#14 的 XCTest 摘要记录 `passedTests: 109`、`failedTests: 0`。
 
@@ -60,7 +61,7 @@ SHA-256 为 `d17ed4566847142eee4a031bbec6035d87c78d4f4bd03c7c995be4203052affe`�
 
 ## Git 与后续构建
 
-用于侧载验证的产品代码位于 `e8c2de3`。随后的报告提交只修改文档和测试目标，归档涉及的源码和工程设置一致。与提交对应的验证见 Codemagic 的 `master` 构建历史。 [WristAI 构建历史](https://codemagic.io/app/6b0ac233c35baddb623ee7f3/builds)
+用于侧载验证的产品代码位于 `e8c2de3`。随后的提交仅增加测试并更新报告。记录 #15 结果的提交只修改文档，本次 IPA 对应的产品源码和工程设置一致。与提交对应的验证见 Codemagic 的 `master` 构建历史。 [WristAI 构建历史](https://codemagic.io/app/6b0ac233c35baddb623ee7f3/builds)
 
 ## 后续构建和签名
 
