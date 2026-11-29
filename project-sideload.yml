@@ -37,14 +37,7 @@ targets:
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
         LSRequiresIPhoneOS: true
-        NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
-        NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
         WKAppBundleIdentifier: com.skywalkeriron.wristai.watch
-        # 允许用户填任意 http:// 自建端点（局域网/反代/ollama 之类）。
-        # 代价是 ATS 不再强制 TLS：编辑器里会对 http 地址给出明文警告。
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
-          NSAllowsLocalNetworking: true
         UIRequiresFullScreen: true
         UILaunchScreen:
           UIColorName: AccentColor
@@ -92,8 +85,6 @@ targets:
         CFBundleIdentifier: com.skywalkeriron.wristai.watch
         CFBundleVersion: "1"
         CFBundleShortVersionString: "1.0"
-        NSMicrophoneUsageDescription: "语音输入需要使用麦克风"
-        NSSpeechRecognitionUsageDescription: "语音转文字需要语音识别权限"
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.skywalkeriron.wristai
         WKRunsIndependentlyOfCompanionApp: true
@@ -101,11 +92,6 @@ targets:
           - CFBundleURLName: com.skywalkeriron.wristai.watch
             CFBundleURLSchemes:
               - wristai
-        # 允许用户填任意 http:// 自建端点（局域网/反代/ollama 之类）。
-        # 代价是 ATS 不再强制 TLS：编辑器里会对 http 地址给出明文警告。
-        NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
-          NSAllowsLocalNetworking: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.skywalkeriron.wristai.watch

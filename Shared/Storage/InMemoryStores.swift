@@ -128,6 +128,13 @@ public actor InMemoryConfigurationStore: ConfigurationStore {
         providers[provider.id] = provider
     }
 
+    public func saveService(_ provider: APIProvider, models newModels: [AIModel]) async throws {
+        providers[provider.id] = provider
+        for model in newModels {
+            models[model.id.key] = model
+        }
+    }
+
     public func deleteProvider(id: UUID) async throws {
         providers[id] = nil
         models = models.filter { $0.value.providerID != id }

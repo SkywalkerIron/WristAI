@@ -58,6 +58,7 @@ public struct BaseURLNormalizer: Sendable {
     /// instead of silently falling back to the base URL (which would send the
     /// request to the wrong path).
     public func endpointURL(for endpoint: Endpoint) throws -> URL {
+        _ = try Self.validate(url.absoluteString).get()
         // `URL` has no `percentEncodedPath`; that property lives on
         // `URLComponents`, so read it back through a fresh parse and fall back
         // to the decoded path only if the URL cannot be decomposed.
@@ -87,7 +88,7 @@ public struct BaseURLNormalizer: Sendable {
         }
         // A relative URL has no scheme; default to https like `init?` does.
         if components.scheme == nil { components.scheme = "https" }
-        // `URLComponents(url:)` already carries user, password and query over.
+        // `URLComponents(url:)` already carries the query over.
         // The path must be written in its percent-encoded form: assigning the
         // decoded `url.path` would double-encode spaces and other escapes.
         components.percentEncodedPath = prefix + "/" + endpoint.rawValue
@@ -127,36 +128,17 @@ public struct BaseURLNormalizer: Sendable {
     /// The root URL shown back to the user in the provider editor.
     public var displayURL: URL { url }
 
-    /// Whether the URL uses plain HTTP. Self-hosted / LAN endpoints are a
-    /// first-class use case, so this is allowed everywhere — the provider
-    /// editor only warns that the key travels unencrypted.
-    public var isInsecure: Bool {
-        url.scheme?.lowercased() == "http"
-    }
-
-    /// Whether the URL is plain HTTP *and* loopback (the lowest-risk case).
-    public var isInsecureLoopback: Bool {
-        isInsecure && Self.isLoopback(url)
-    }
-
-    public static func isLoopback(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"
-    }
-
-    /// Validates a URL for saving.
-    ///
-    /// Plain `http://` is accepted for any host (LAN boxes, reverse proxies,
-    /// local Ollama / vLLM): the app relaxes ATS with `NSAllowsArbitraryLoads`
-    /// and the editor shows an "unencrypted" warning instead of blocking the
-    /// save. Only schemes `URLSession` cannot use are rejected.
+    /// Validates both new endpoints and configurations created by older builds.
     public static func validate(_ raw: String) -> Result<URL, APIError> {
         guard let normalized = BaseURLNormalizer(raw) else {
-            return .failure(.invalidBaseURL(raw))
+            return .failure(.invalidURL)
         }
-        guard let scheme = normalized.url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https" else {
-            return .failure(.invalidBaseURL(raw))
+        guard normalized.url.scheme?.lowercased() == "https" else {
+            return .failure(.insecureEndpoint)
+        }
+        guard let components = URLComponents(url: normalized.url, resolvingAgainstBaseURL: false),
+              components.user == nil, components.password == nil, components.query == nil else {
+            return .failure(.invalidURL)
         }
         return .success(normalized.url)
     }

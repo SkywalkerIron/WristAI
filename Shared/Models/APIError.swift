@@ -5,6 +5,7 @@ import Foundation
 public enum APIError: Error, Equatable, Sendable {
     case invalidBaseURL(String)
     case invalidURL
+    case insecureEndpoint
     case missingAPIKey
     case invalidResponse
     case http(status: Int, message: String?)
@@ -29,7 +30,9 @@ public enum APIError: Error, Equatable, Sendable {
         case .invalidBaseURL(let raw):
             return "API 地址无法解析：\(raw)"
         case .invalidURL:
-            return "API 地址格式不正确"
+            return "API 地址格式不正确。请填写不含账号、密码或查询参数的 Base URL。"
+        case .insecureEndpoint:
+            return "API 地址需要使用 HTTPS。请在服务设置中填写支持 HTTPS 的地址后重试。"
         case .missingAPIKey:
             return "尚未配置 API Key"
         case .invalidResponse:
@@ -231,6 +234,7 @@ extension APIError: CustomNSError {
         switch self {
         case .invalidBaseURL: return 1
         case .invalidURL: return 2
+        case .insecureEndpoint: return 20
         case .missingAPIKey: return 3
         case .invalidResponse: return 4
         case .http: return 5

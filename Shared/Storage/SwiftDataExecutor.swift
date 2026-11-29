@@ -44,6 +44,30 @@ public actor SwiftDataExecutor {
 
 /// Schema + container factory.
 public enum DataStore {
+    public struct LocalStores {
+        public let chat: any ChatStore
+        public let configuration: any ConfigurationStore
+        public let persistenceWarning: String?
+    }
+
+    public static func openLocalStores() -> LocalStores {
+        do {
+            let container = try makeContainer()
+            return LocalStores(
+                chat: SwiftDataChatStore(container: container),
+                configuration: SwiftDataConfigurationStore(container: container),
+                persistenceWarning: nil
+            )
+        } catch {
+            let warning = "本地存储不可用。此次新增的配置和聊天会在退出 App 后丢失。请重新打开 App 检查。"
+            AppLogger(category: "Storage").error("Could not open the persistent SwiftData store")
+            return LocalStores(
+                chat: InMemoryChatStore(),
+                configuration: InMemoryConfigurationStore(),
+                persistenceWarning: warning
+            )
+        }
+    }
     // `Schema` is a non-Sendable class, so a stored static would trip Swift 6
     // strict concurrency ("shared mutable state"). Building it on demand keeps
     // the enum free of global state; the construction is cheap.

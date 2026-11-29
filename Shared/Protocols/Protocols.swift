@@ -46,6 +46,7 @@ public protocol ChatStore: Sendable {
 public protocol ConfigurationStore: Sendable {
     func fetchProviders() async throws -> [APIProvider]
     func saveProvider(_ provider: APIProvider) async throws
+    func saveService(_ provider: APIProvider, models: [AIModel]) async throws
     func deleteProvider(id: UUID) async throws
     func fetchModels() async throws -> [AIModel]
     func saveModels(_ models: [AIModel]) async throws

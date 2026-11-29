@@ -46,25 +46,21 @@ final class BaseURLNormalizerTests: XCTestCase {
         XCTAssertNil(BaseURLNormalizer(""))
     }
 
-    func testAllowsPlainHTTP() throws {
-        // 自建端点（局域网 / 反代 / ollama）常用 http，不再拦在保存前；
-        // 明文风险由编辑器里的警告提示。
-        let result = BaseURLNormalizer.validate("http://example.com")
-        XCTAssertTrue(result.isSuccess)
-        if case .success(let url) = result {
-            XCTAssertEqual(url.absoluteString, "http://example.com")
+    func testRejectsPlainHTTPIncludingSavedProviders() throws {
+        for address in ["http://example.com", "http://localhost:1234", "http://127.0.0.1:8080"] {
+            XCTAssertThrowsError(try BaseURLNormalizer.validate(address).get()) {
+                XCTAssertEqual($0 as? APIError, .insecureEndpoint)
+            }
+            let savedURL = try XCTUnwrap(URL(string: address))
+            XCTAssertThrowsError(try BaseURLNormalizer(url: savedURL).endpointURL(for: .chatCompletions))
         }
     }
 
-    func testAllowsLoopbackHTTP() throws {
-        let result = BaseURLNormalizer.validate("http://localhost:1234")
-        XCTAssertTrue(result.isSuccess)
+    func testRejectsCredentialsAndQueryStringsInBaseURL() {
+        XCTAssertTrue(BaseURLNormalizer.validate("https://user:password@example.com").isFailure)
+        XCTAssertTrue(BaseURLNormalizer.validate("https://example.com/v1?key=secret").isFailure)
     }
 
-    func testAllowsLoopbackIPHTTP() throws {
-        let result = BaseURLNormalizer.validate("http://127.0.0.1:8080")
-        XCTAssertTrue(result.isSuccess)
-    }
 }
 
 extension Result {

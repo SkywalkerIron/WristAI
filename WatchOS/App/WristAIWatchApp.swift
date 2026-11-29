@@ -1,10 +1,8 @@
 import SwiftUI
 import Combine
-import SwiftData
 
 /// Watch app root. Owns a lightweight dependency container — the watch keeps
-/// its own SwiftData store and Keychain, and only falls back to the iPhone
-/// relay when explicitly configured.
+/// its own SwiftData store, Keychain and direct API client.
 @main
 struct WristAIWatchApp: App {
     @StateObject private var container = WatchContainer.shared
@@ -15,6 +13,7 @@ struct WristAIWatchApp: App {
             WatchHomeView()
                 .environmentObject(container)
                 .environmentObject(container.preferencesStore)
+                .environmentObject(container.syncCoordinator)
                 .onChange(of: scenePhase) { _, phase in
                     // Coming back to the foreground is the only reliable moment
                     // to ask the phone for changes missed while suspended.
@@ -30,6 +29,7 @@ struct WristAIWatchApp: App {
 public final class WatchContainer: ObservableObject {
     public static let shared = WatchContainer()
 
+    public let persistenceWarning: String?
     public let secrets: any SecretStore
     public let chatStore: any ChatStore
     public let configurationStore: any ConfigurationStore
@@ -39,25 +39,13 @@ public final class WatchContainer: ObservableObject {
     public let watchLink: any WatchLinking
     public let syncCoordinator: SyncCoordinator
     public let speechCoordinator: SpeechCoordinator
-    public let relayClient: WatchRelayClient
 
     private init() {
         let secrets = KeychainStore()
-        let container: ModelContainer
-        do {
-            container = try DataStore.makeContainer()
-        } catch {
-            AppLogger(category: "Watch").error("persistent store failed: \(error); using in-memory")
-            // A watch with no usable store is still better than a crash: fall
-            // back to memory so dictation and sync keep working for this run.
-            do {
-                container = try DataStore.makeContainer(inMemory: true)
-            } catch {
-                fatalError("SwiftData in-memory store unavailable: \(error)")
-            }
-        }
-        let chatStore = SwiftDataChatStore(container: container)
-        let configurationStore = SwiftDataConfigurationStore(container: container)
+        let stores = DataStore.openLocalStores()
+        let chatStore = stores.chat
+        let configurationStore = stores.configuration
+        self.persistenceWarning = stores.persistenceWarning
         let client = OpenAIClient()
         let preferencesStore = PreferencesStore()
         let watchLink = WatchLink(deviceID: DeviceID.current)
@@ -82,7 +70,6 @@ public final class WatchContainer: ObservableObject {
             client: client
         )
         self.speechCoordinator = SpeechCoordinator(synthesizer: AVSpeechSynthesizerAdapter())
-        self.relayClient = WatchRelayClient(link: watchLink)
         syncCoordinator.activate()
     }
 
@@ -90,52 +77,5 @@ public final class WatchContainer: ObservableObject {
     /// the request, so repeated activations do not spam the phone.
     public func requestResync() {
         syncCoordinator.requestResync()
-    }
-}
-
-/// Optional iPhone relay client. Only used when the user has chosen the
-/// `relayPreferred` networking mode and the counterpart is reachable.
-public final class WatchRelayClient: AIChatProviding, @unchecked Sendable {
-    private let deviceID: String
-
-    @MainActor
-    public init(link: any WatchLinking) {
-        self.deviceID = link.deviceID
-    }
-
-    public func fetchModels(provider: APIProvider, apiKey: String) async throws -> [AIModel] {
-        throw APIError.relayUnavailable
-    }
-
-    public func stream(request: ChatRequest) -> AsyncThrowingStream<StreamingEvent, Error> {
-        AsyncThrowingStream { continuation in
-            Task {
-                // Package the chat request into a sync envelope. The phone will
-                // stream back chunks through repeated `sendMessage` calls.
-                let payload = SyncPayload()
-                let envelope = SyncEnvelope(
-                    kind: .resyncRequest,
-                    deviceID: deviceID,
-                    metadata: SyncMetadata(
-                        dataVersion: 0,
-                        origin: .watch,
-                        isFullSnapshot: false,
-                        excludesSecrets: true
-                    ),
-                    payload: payload
-                )
-                // For now the relay is not implemented end-to-end; it falls back
-                // to the direct client.
-                continuation.finish(throwing: APIError.relayUnavailable)
-            }
-        }
-    }
-
-    public func complete(request: ChatRequest) async throws -> ChatCompletionResult {
-        throw APIError.relayUnavailable
-    }
-
-    public func test(provider: APIProvider, apiKey: String) async throws -> ConnectivityTestResult {
-        throw APIError.relayUnavailable
     }
 }

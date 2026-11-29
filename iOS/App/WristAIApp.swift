@@ -1,6 +1,5 @@
 import SwiftUI
 import Combine
-import SwiftData
 
 /// Root iOS app. `AppContainer` owns every long-lived dependency so all view
 /// models share the same stores, network client and connectivity session.
@@ -24,6 +23,7 @@ struct WristAIApp: App {
 public final class AppContainer: ObservableObject {
     public static let shared = AppContainer()
 
+    public let persistenceWarning: String?
     public let secrets: any SecretStore
     public let chatStore: any ChatStore
     public let configurationStore: any ConfigurationStore
@@ -37,15 +37,10 @@ public final class AppContainer: ObservableObject {
 
     private init() {
         let secrets = KeychainStore()
-        let container: ModelContainer
-        do {
-            container = try DataStore.makeContainer()
-        } catch {
-            AppLogger(category: "App").error("persistent store failed: \(error); using in-memory")
-            container = try! DataStore.makeContainer(inMemory: true)
-        }
-        let chatStore = SwiftDataChatStore(container: container)
-        let configurationStore = SwiftDataConfigurationStore(container: container)
+        let stores = DataStore.openLocalStores()
+        let chatStore = stores.chat
+        let configurationStore = stores.configuration
+        self.persistenceWarning = stores.persistenceWarning
         let client = OpenAIClient()
         let preferencesStore = PreferencesStore()
         let watchLink = WatchLink(deviceID: DeviceID.current)
@@ -84,6 +79,7 @@ public final class AppContainer: ObservableObject {
         syncCoordinator: SyncCoordinator,
         speechCoordinator: SpeechCoordinator
     ) {
+        self.persistenceWarning = nil
         self.secrets = secrets
         self.chatStore = chatStore
         self.configurationStore = configurationStore
@@ -107,6 +103,7 @@ struct RootTabView: View {
     /// re-runs `App.body`. Observing the preferences store directly is what makes
     /// the appearance setting take effect immediately.
     @EnvironmentObject private var preferencesStore: PreferencesStore
+    @EnvironmentObject private var container: AppContainer
 
     var body: some View {
         TabView {
@@ -118,6 +115,15 @@ struct RootTabView: View {
                 .tabItem { Label("手表", systemImage: "applewatch") }
             SettingsView()
                 .tabItem { Label("设置", systemImage: "gearshape") }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let warning = container.persistenceWarning {
+                Label(warning, systemImage: "externaldrive.badge.exclamationmark")
+                    .font(.footnote)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(.regularMaterial)
+            }
         }
         .preferredColorScheme(preferencesStore.preferences.appearance.preferredColorScheme)
     }

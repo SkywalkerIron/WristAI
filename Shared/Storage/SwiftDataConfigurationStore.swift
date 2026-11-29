@@ -20,14 +20,22 @@ public final class SwiftDataConfigurationStore: ConfigurationStore {
 
     public func saveProvider(_ provider: APIProvider) async throws {
         try await executor.perform { context in
-            let id = provider.id
-            var descriptor = FetchDescriptor<ProviderRecord>(predicate: #Predicate { $0.id == id })
-            descriptor.fetchLimit = 1
-            if let existing = try context.fetch(descriptor).first {
-                existing.apply(provider)
-            } else {
-                context.insert(ProviderRecord(provider))
-            }
+            try Self.upsert(provider, in: context)
+        }
+    }
+
+    public func saveService(_ provider: APIProvider, models: [AIModel]) async throws {
+        try await executor.perform { context in
+            try Self.upsert(provider, in: context)
+            try Self.upsert(models, in: context)
+        }
+    }
+
+    private static func upsert(_ provider: APIProvider, in context: ModelContext) throws {
+        if let existing = try providerRecord(provider.id, in: context) {
+            existing.apply(provider)
+        } else {
+            context.insert(ProviderRecord(provider))
         }
     }
 
@@ -55,15 +63,19 @@ public final class SwiftDataConfigurationStore: ConfigurationStore {
 
     public func saveModels(_ models: [AIModel]) async throws {
         try await executor.perform { context in
-            for model in models {
-                let key = model.id.key
-                var descriptor = FetchDescriptor<ModelRecord>(predicate: #Predicate { $0.key == key })
-                descriptor.fetchLimit = 1
-                if let existing = try context.fetch(descriptor).first {
-                    existing.apply(model)
-                } else {
-                    context.insert(ModelRecord(model))
-                }
+            try Self.upsert(models, in: context)
+        }
+    }
+
+    private static func upsert(_ models: [AIModel], in context: ModelContext) throws {
+        for model in models {
+            let key = model.id.key
+            var descriptor = FetchDescriptor<ModelRecord>(predicate: #Predicate { $0.key == key })
+            descriptor.fetchLimit = 1
+            if let existing = try context.fetch(descriptor).first {
+                existing.apply(model)
+            } else {
+                context.insert(ModelRecord(model))
             }
         }
     }

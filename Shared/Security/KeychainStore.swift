@@ -120,6 +120,12 @@ public enum KeychainError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unhandled(let status):
+            if status == errSecMissingEntitlement {
+                return "钥匙串不可用（-34018）。请用 Xcode 为该设备重新签名安装，或使用具备正确签名的版本，然后重新添加 API Key。"
+            }
+            if status == errSecInteractionNotAllowed {
+                return "钥匙串当前不可访问。请解锁设备、打开 WristAI 后重试（\(status)）。"
+            }
             let detail = SecCopyErrorMessageString(status, nil) as String?
             if let detail {
                 return "Keychain 操作失败（code \(status)：\(detail)）"

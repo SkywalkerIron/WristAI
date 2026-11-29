@@ -5,6 +5,8 @@ import Combine
 public struct ConversationListView: View {
     @EnvironmentObject private var container: AppContainer
     @StateObject private var viewModel = ConversationListViewModel()
+    @State private var showingSetup = false
+    @State private var configuredModel: AIModel?
 
     public init() {}
 
@@ -13,6 +15,14 @@ public struct ConversationListView: View {
             Group {
                 if viewModel.isLoading && viewModel.sessions.isEmpty {
                     LoadingStateView()
+                } else if !viewModel.canStartConversation && viewModel.sessions.isEmpty {
+                    EmptyStateView(
+                        title: "添加 API 服务",
+                        subtitle: "填写服务地址和 API Key，测试连接并选择模型，然后发送第一条消息。",
+                        icon: "server.rack",
+                        actionTitle: "添加 API 服务",
+                        action: { showingSetup = true }
+                    )
                 } else if viewModel.sessions.isEmpty {
                     EmptyStateView(
                         title: "还没有对话",
@@ -35,7 +45,11 @@ public struct ConversationListView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        viewModel.createSession()
+                        if viewModel.canStartConversation {
+                            viewModel.createSession()
+                        } else {
+                            showingSetup = true
+                        }
                     } label: {
                         Image(systemName: "square.and.pencil")
                     }
@@ -45,6 +59,16 @@ public struct ConversationListView: View {
             .searchable(text: $viewModel.searchText, prompt: "搜索对话")
             .navigationDestination(for: ChatSession.self) { session in
                 ChatView(session: session)
+            }
+        }
+        .sheet(isPresented: $showingSetup, onDismiss: finishSetup) {
+            NavigationStack {
+                ProviderEditView(onReady: { configuredModel = $0 })
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") { showingSetup = false }
+                        }
+                    }
             }
         }
         .onAppear {
@@ -58,11 +82,21 @@ public struct ConversationListView: View {
                 viewModel.refresh()
             }
         }
+        .onReceive(container.syncCoordinator.$lastSyncAt.dropFirst()) { _ in
+            viewModel.refresh()
+        }
         .alert("错误", isPresented: $viewModel.showError) {
             Button("好", role: .cancel) {}
         } message: {
             Text(viewModel.errorMessage ?? "未知错误")
         }
+    }
+
+    private func finishSetup() {
+        viewModel.refresh()
+        guard let model = configuredModel else { return }
+        configuredModel = nil
+        viewModel.createSession(model: model)
     }
 
     private var listContent: some View {
@@ -113,7 +147,8 @@ public struct ConversationListView: View {
 public final class ConversationListViewModel: ObservableObject {
     @Published var sessions: [ChatSession] = []
     @Published var searchText = ""
-    @Published var isLoading = false
+    @Published var isLoading = true
+    @Published var canStartConversation = false
     @Published var isCreating = false
     /// Drives the `NavigationStack`; appending a freshly created session pushes
     /// its chat screen immediately.
@@ -141,24 +176,32 @@ public final class ConversationListViewModel: ObservableObject {
         isLoading = true
         Task {
             do {
-                let sessions = try await container.chatStore.fetchSessions()
-                self.sessions = MessageOrdering.sorted(sessions)
+                self.sessions = try await container.chatStore.fetchSessions()
+                let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+                self.canStartConversation = !(try await services.availableModels()).isEmpty
             } catch {
-                self.presentError("加载对话失败：\(APIError.from(error).errorDescription)")
+                self.canStartConversation = false
+                self.presentError(error.localizedDescription)
             }
             self.isLoading = false
         }
     }
 
-    public func createSession() {
+    public func createSession(model: AIModel? = nil) {
         guard let container, !isCreating else { return }
         isCreating = true
         Task {
             do {
                 let assistants = try await container.configurationStore.fetchAssistants()
                 let assistant = assistants.first(where: { $0.isDefault }) ?? .builtInDefault
+                let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+                let models = try await services.availableModels()
+                let defaultID = container.preferencesStore.preferences.defaultModelID
+                guard let chosen = model ?? models.first(where: { $0.id == defaultID }) ?? models.first else {
+                    throw APIError.notConfigured
+                }
                 let session = ChatSession(
-                    modelID: container.preferencesStore.preferences.defaultModelID,
+                    modelID: chosen.id,
                     assistantID: assistant.id
                 )
                 try await container.chatStore.createSession(session)

@@ -158,15 +158,15 @@ def main() -> int:
             check(width == height == expected,
                   f"{catalog}: {entry['filename']} 是 {width}x{height}，槽位 {entry['size']}@{entry['scale']} 要求 {expected}px")
 
-    # ---- ATS: plain http must actually be reachable ----------------------
+    # ---- ATS: disallow global exceptions --------------------------------
     for plist in ("iOS/Info.plist", "WatchOS/Info.plist"):
         ats = plistlib.loads((ROOT / plist).read_bytes()).get("NSAppTransportSecurity", {})
-        check(ats.get("NSAllowsArbitraryLoads") is True,
-              f"{plist}: 未开启 NSAllowsArbitraryLoads，http:// 自建端点会被 ATS 拦掉")
+        check(ats.get("NSAllowsArbitraryLoads") is not True,
+              f"{plist}: 不得全局放宽 ATS")
     for spec_name in ("project.yml", "project-sideload.yml"):
         spec_text = (ROOT / spec_name).read_text(encoding="utf-8")
-        check(spec_text.count("NSAllowsArbitraryLoads: true") == 2,
-              f"{spec_name}: 两个 target 都要开启 NSAllowsArbitraryLoads")
+        check("NSAllowsArbitraryLoads: true" not in spec_text,
+              f"{spec_name}: 不得全局放宽 ATS")
 
     print(f"检查项：{checks}")
     if failures:

@@ -196,13 +196,15 @@ public struct ProviderEditView: View {
     let provider: APIProvider?
     let isNew: Bool
     let onSaved: (() -> Void)?
+    let onReady: ((AIModel) -> Void)?
 
     @State private var showingAdvanced = false
 
-    public init(provider: APIProvider? = nil, onSaved: (() -> Void)? = nil) {
+    public init(provider: APIProvider? = nil, onSaved: (() -> Void)? = nil, onReady: ((AIModel) -> Void)? = nil) {
         self.provider = provider
         self.isNew = provider == nil
         self.onSaved = onSaved
+        self.onReady = onReady
     }
 
     private var navigationTitleText: String {
@@ -211,20 +213,13 @@ public struct ProviderEditView: View {
 
     public var body: some View {
         Form {
-            Section("基本信息") {
+            Section(onReady == nil ? "基本信息" : "1. 填写服务") {
                 TextField("名称", text: $viewModel.name)
                 TextField("Base URL", text: $viewModel.baseURLString)
                     .keyboardType(.URL)
                     .textContentType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                if viewModel.isPlainHTTP {
-                    // http 现在允许（自建端点 / 局域网），但 API Key 会明文上行。
-                    Label("这是 http 地址，API Key 会以明文发送；能上 https 就用 https。",
-                          systemImage: "exclamationmark.triangle")
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
                 SecureField("API Key", text: $viewModel.apiKey)
                     .textContentType(.password)
                     .autocorrectionDisabled()
@@ -235,66 +230,69 @@ public struct ProviderEditView: View {
                 }
                 Toggle("支持流式输出", isOn: $viewModel.supportsStreaming)
             }
+            .disabled(viewModel.isTesting || viewModel.isSaving)
 
-            Section("模型参数") {
-                Slider(value: $viewModel.temperature, in: 0...2, step: 0.1) {
-                    Text("温度")
-                } minimumValueLabel: {
-                    Text("0").font(.caption2)
-                } maximumValueLabel: {
-                    Text("2").font(.caption2)
-                }
-                Slider(value: $viewModel.topP, in: 0...1, step: 0.01) {
-                    Text("Top P")
-                } minimumValueLabel: {
-                    Text("0").font(.caption2)
-                } maximumValueLabel: {
-                    Text("1").font(.caption2)
-                }
-                Stepper(value: $viewModel.maxTokens, in: 100...100000, step: 100) {
-                    Text("最大输出: \(viewModel.maxTokens)")
-                }
-            }
+            if onReady != nil { setupModelSection }
 
-            Section {
-                DisclosureGroup("高级设置", isExpanded: $showingAdvanced) {
-                    Stepper(value: $viewModel.timeoutSeconds, in: 5...300, step: 5) {
-                        Text("超时时间: \(Int(viewModel.timeoutSeconds)) 秒")
+            if onReady == nil {
+                Section("模型参数") {
+                    Toggle("覆盖 Temperature", isOn: $viewModel.overrideTemperature)
+                    if viewModel.overrideTemperature {
+                        Slider(value: $viewModel.temperature, in: 0...2, step: 0.1) {
+                            Text("Temperature \(viewModel.temperature, format: .number.precision(.fractionLength(1)))")
+                        }
                     }
-                    Toggle("推理模型", isOn: $viewModel.isReasoningCapable)
-                    Toggle("有 /models 接口", isOn: $viewModel.modelsEndpointAvailable)
+                    Toggle("覆盖 Top P", isOn: $viewModel.overrideTopP)
+                    if viewModel.overrideTopP {
+                        Slider(value: $viewModel.topP, in: 0...1, step: 0.01) {
+                            Text("Top P \(viewModel.topP, format: .number.precision(.fractionLength(2)))")
+                        }
+                    }
+                    Toggle("覆盖最大输出", isOn: $viewModel.overrideMaxTokens)
+                    if viewModel.overrideMaxTokens {
+                        Stepper("最大输出 \(viewModel.maxTokens)", value: $viewModel.maxTokens, in: 1...100_000, step: 100)
+                    }
                 }
-            }
 
-            Section {
-                Button {
-                    Task { await viewModel.testConnectivity() }
-                } label: {
-                    HStack {
-                        Label("测试连通性", systemImage: "network")
-                        if viewModel.isTesting {
-                            Spacer()
-                            ProgressView()
+                Section {
+                    DisclosureGroup("高级设置", isExpanded: $showingAdvanced) {
+                        Stepper(value: $viewModel.timeoutSeconds, in: 5...300, step: 5) {
+                            Text("超时时间 \(Int(viewModel.timeoutSeconds)) 秒")
+                        }
+                        Toggle("推理模型", isOn: $viewModel.isReasoningCapable)
+                        Toggle("有 /models 接口", isOn: $viewModel.modelsEndpointAvailable)
+                    }
+                }
+
+                Section {
+                    Button {
+                        Task { await viewModel.testConnectivity() }
+                    } label: {
+                        HStack {
+                            Label("测试连通性", systemImage: "network")
+                            if viewModel.isTesting {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(viewModel.isTesting)
+
+                    if let result = viewModel.testResult {
+                        Label(
+                            result.message ?? "测试通过",
+                            systemImage: result.message == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
+                        )
+                        .foregroundStyle(result.message == nil ? Color.green : Color.orange)
+                        if let latency = result.latencyMilliseconds {
+                            Text("延迟 \(latency) ms").font(.caption)
+                        }
+                        if result.modelCount > 0 {
+                            Text("发现 \(result.modelCount) 个模型").font(.caption)
                         }
                     }
                 }
-                .disabled(viewModel.isTesting)
 
-                if let result = viewModel.testResult {
-                    Label(
-                        result.message ?? "测试通过",
-                        systemImage: result.message == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill"
-                    )
-                    .foregroundStyle(result.message == nil ? Color.green : Color.orange)
-                    if let latency = result.latencyMilliseconds {
-                        Text("延迟 \(latency) ms")
-                            .font(.caption)
-                    }
-                    if result.modelCount > 0 {
-                        Text("发现 \(result.modelCount) 个模型")
-                            .font(.caption)
-                    }
-                }
             }
 
             if let error = viewModel.error {
@@ -304,18 +302,22 @@ public struct ProviderEditView: View {
                 }
             }
         }
+        .onChange(of: viewModel.baseURLString) { viewModel.resetSetupModels() }
+        .onChange(of: viewModel.apiKey) { viewModel.resetSetupModels() }
         .navigationTitle(navigationTitleText)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("保存") {
-                    Task {
-                        if await viewModel.save() {
-                            onSaved?()
-                            dismiss()
+                if onReady == nil {
+                    Button("保存") {
+                        Task {
+                            if await viewModel.save() {
+                                onSaved?()
+                                dismiss()
+                            }
                         }
                     }
+                    .disabled(!viewModel.isValid || viewModel.isSaving)
                 }
-                .disabled(!viewModel.isValid || viewModel.isSaving)
             }
         }
         .onAppear {
@@ -325,6 +327,50 @@ public struct ProviderEditView: View {
             }
         }
     }
+
+    private var setupModelSection: some View {
+        Section("2. 测试连接并选择模型") {
+            Button {
+                Task { await viewModel.loadSetupModels() }
+            } label: {
+                HStack {
+                    Label("测试并获取模型", systemImage: "network")
+                    if viewModel.isTesting {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(viewModel.isTesting || !viewModel.isValid)
+
+            if !viewModel.setupModels.isEmpty {
+                Picker("模型", selection: $viewModel.selectedSetupModelID) {
+                    Text("手动输入").tag(nil as ModelIdentifier?)
+                    ForEach(viewModel.setupModels) { model in
+                        Text(model.displayName).tag(Optional(model.id))
+                    }
+                }
+            }
+            if viewModel.selectedSetupModelID == nil {
+                TextField("模型 ID", text: $viewModel.manualModelID)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Text("服务没有模型列表时，填写服务商提供的模型 ID。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Button("开始对话") {
+                Task {
+                    guard let model = viewModel.setupModel,
+                          await viewModel.save(model: model) else { return }
+                    onReady?(model)
+                    dismiss()
+                }
+            }
+            .disabled(!viewModel.isValid || viewModel.setupModel == nil || viewModel.isSaving || viewModel.isTesting)
+        }
+    }
+
 }
 
 @MainActor
@@ -343,9 +389,15 @@ public final class ProviderEditViewModel: ObservableObject {
     @Published var testResult: ConnectivityTestResult?
     @Published var isTesting = false
     @Published var isSaving = false
+    @Published var setupModels: [AIModel] = []
+    @Published var selectedSetupModelID: ModelIdentifier?
+    @Published var manualModelID = ""
+    @Published var overrideTemperature = false
+    @Published var overrideTopP = false
+    @Published var overrideMaxTokens = false
 
     private var container: AppContainer?
-    private var providerID: UUID?
+    private let newProviderID = UUID()
     /// Snapshot of the persisted row. Editing must not reset fields the form
     /// does not expose (sortOrder, custom headers, createdAt, default model).
     private var original: APIProvider?
@@ -359,10 +411,12 @@ public final class ProviderEditViewModel: ObservableObject {
         guard !hasLoaded else { return }
         hasLoaded = true
         original = provider
-        providerID = provider.id
         name = provider.name
         baseURLString = provider.baseURL.absoluteString
         supportsStreaming = provider.supportsStreaming
+        overrideTemperature = provider.defaultParameters.temperature != nil
+        overrideTopP = provider.defaultParameters.topP != nil
+        overrideMaxTokens = provider.defaultParameters.maxTokens != nil
         temperature = provider.defaultParameters.temperature ?? 0.7
         topP = provider.defaultParameters.topP ?? 1.0
         maxTokens = provider.defaultParameters.maxTokens ?? 4096
@@ -376,105 +430,114 @@ public final class ProviderEditViewModel: ObservableObject {
             && !baseURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Drives the "unencrypted" hint under the Base URL field.
-    public var isPlainHTTP: Bool {
-        baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .hasPrefix("http://")
+    var setupModel: AIModel? {
+        if let selected = setupModels.first(where: { $0.id == selectedSetupModelID }) {
+            return selected
+        }
+        let id = manualModelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return nil }
+        return AIModel(
+            id: ModelIdentifier(providerID: original?.id ?? newProviderID, modelID: id),
+            isManual: true
+        )
     }
 
-    /// Persists the form. Returns `true` when the caller may dismiss.
-    public func save() async -> Bool {
-        guard let container else { return false }
-        error = nil
-
-        let url: URL
-        switch BaseURLNormalizer.validate(baseURLString) {
-        case .success(let validated):
-            url = validated
-        case .failure(let validationError):
-            error = validationError.errorDescription
-            return false
-        }
-
-        isSaving = true
-        defer { isSaving = false }
-
-        let id = providerID ?? UUID()
-        var provider = original ?? APIProvider(id: id, name: name, baseURL: url)
-        provider.name = name
+    private func draftProvider() throws -> APIProvider {
+        let url = try BaseURLNormalizer.validate(baseURLString).get()
+        var provider = original ?? APIProvider(id: newProviderID, name: name, baseURL: url)
+        provider.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         provider.baseURL = url
-        provider.apiKeyReference = SecretStoreKeys.apiKeyReference(for: id)
+        if provider.apiKeyReference.isEmpty {
+            provider.apiKeyReference = SecretStoreKeys.apiKeyReference(for: provider.id)
+        }
         provider.timeoutSeconds = timeoutSeconds
-        provider.defaultParameters = ModelParameters(
-            temperature: temperature,
-            topP: topP,
-            maxTokens: maxTokens
-        )
+        provider.defaultParameters.temperature = overrideTemperature ? temperature : nil
+        provider.defaultParameters.topP = overrideTopP ? topP : nil
+        provider.defaultParameters.maxTokens = overrideMaxTokens ? maxTokens : nil
         provider.supportsStreaming = supportsStreaming
         provider.isReasoningCapable = isReasoningCapable
         provider.modelsEndpointAvailable = modelsEndpointAvailable
         provider.updatedAt = Date()
-        if providerID == nil {
-            let count = (try? await container.configurationStore.fetchProviders())?.count ?? 0
-            provider.sortOrder = count
-        }
+        return provider
+    }
 
-        if !apiKey.isEmpty {
-            do {
-                try container.secrets.set(apiKey, for: provider.apiKeyReference)
-            } catch {
-                self.error = "保存 API Key 失败：\(error.localizedDescription)"
-                return false
-            }
-        }
-
+    public func save(model: AIModel? = nil) async -> Bool {
+        guard let container, !isSaving else { return false }
+        isSaving = true
+        error = nil
+        defer { isSaving = false }
         do {
-            try await container.configurationStore.saveProvider(provider)
-            self.providerID = provider.id
-            self.original = provider
-            self.apiKey = ""
+            var provider = try draftProvider()
+            if original == nil {
+                provider.sortOrder = try await container.configurationStore.fetchProviders().count
+            }
+            if let model {
+                provider.defaultModelID = model.modelID
+                if setupModels.isEmpty { provider.modelsEndpointAvailable = false }
+            }
+            let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+            try await services.save(
+                provider, enteredKey: apiKey, previousURL: original?.baseURL, models: model.map { [$0] } ?? []
+            )
+            original = provider
+            apiKey = ""
+            if let model {
+                container.preferencesStore.update { $0.defaultModelID = model.id }
+            }
             return true
         } catch {
-            self.error = "保存失败：\(APIError.from(error).errorDescription)"
+            self.error = error.localizedDescription
             return false
         }
     }
 
     public func testConnectivity() async {
-        guard let container else { return }
-        let url: URL
-        switch BaseURLNormalizer.validate(baseURLString) {
-        case .success(let validated):
-            url = validated
-        case .failure(let validationError):
-            error = validationError.errorDescription
-            return
-        }
-
+        guard let container, !isTesting else { return }
         isTesting = true
         defer { isTesting = false }
         testResult = nil
-
-        let id = providerID ?? UUID()
-        let reference = SecretStoreKeys.apiKeyReference(for: id)
-        var provider = original ?? APIProvider(id: id, name: name, baseURL: url)
-        provider.baseURL = url
-        provider.apiKeyReference = reference
-
-        // Prefer the key typed into the form; fall back to the stored secret.
-        let stored = try? container.secrets.get(reference)
-        let key = apiKey.isEmpty ? (stored ?? "") : apiKey
-        guard !key.isEmpty else {
-            error = "请先填写 API Key"
-            return
-        }
-
+        error = nil
         do {
+            let (provider, key) = try connectionDetails()
             testResult = try await container.client.test(provider: provider, apiKey: key)
-            error = nil
         } catch {
-            self.error = APIError.from(error).errorDescription
+            self.error = error.localizedDescription
         }
+    }
+
+    func loadSetupModels() async {
+        guard let container, !isTesting else { return }
+        isTesting = true
+        error = nil
+        setupModels = []
+        selectedSetupModelID = nil
+        defer { isTesting = false }
+        do {
+            let (provider, key) = try connectionDetails()
+            let models = try await container.client.fetchModels(provider: provider, apiKey: key)
+            guard !models.isEmpty else { throw APIError.noModelsAvailable }
+            setupModels = models
+            selectedSetupModelID = models.first?.id
+        } catch {
+            switch error as? APIError {
+            case .http(status: 404, message: _), .http(status: 405, message: _), .modelNotFound:
+                self.error = "服务器已响应。请从服务商处取得模型 ID 并手动填写。"
+            default:
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    func resetSetupModels() {
+        setupModels = []
+        selectedSetupModelID = nil
+    }
+
+    private func connectionDetails() throws -> (APIProvider, String) {
+        guard let container else { throw APIError.notConfigured }
+        let provider = try draftProvider()
+        let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+        let key = try services.credential(for: provider, entered: apiKey, previousURL: original?.baseURL)
+        return (provider, key)
     }
 }
