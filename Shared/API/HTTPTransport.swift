@@ -10,8 +10,12 @@ public protocol HTTPTransport: Sendable {
 public struct URLSessionTransport: HTTPTransport {
     private let session: URLSession
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public init(session: URLSession? = nil) {
+        self.session = session ?? URLSession(
+            configuration: .ephemeral,
+            delegate: RejectRedirects(),
+            delegateQueue: nil
+        )
     }
 
     public func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -34,8 +38,32 @@ public struct URLSessionTransport: HTTPTransport {
                 raw.append(byte)
                 if raw.count > 65_536 { break }
             }
-            throw APIError.from(status: http.statusCode, body: String(decoding: raw, as: UTF8.self))
+            let detail = request.redactingCredential(in: String(decoding: raw, as: UTF8.self))
+            throw APIError.from(status: http.statusCode, body: detail)
         }
         return bytes
+    }
+}
+
+
+// Base URLs are user-configured. Redirects must not forward credentials to a
+// different origin or resubmit a billable completion.
+private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+extension URLRequest {
+    func redactingCredential(in text: String) -> String {
+        let authorization = value(forHTTPHeaderField: "Authorization") ?? ""
+        let key = authorization.hasPrefix("Bearer ") ? String(authorization.dropFirst(7)) : ""
+        return SecretRedactor.redact(text, credential: key)
     }
 }

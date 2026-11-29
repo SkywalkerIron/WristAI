@@ -11,12 +11,14 @@ public final class PreferencesStore: ObservableObject {
         didSet { persist() }
     }
 
+    public private(set) var lastModifiedAt: Date
     private let defaults: UserDefaults
     private let storageKey: String
 
     public init(defaults: UserDefaults = .standard, storageKey: String = "com.wristai.preferences.v1") {
         self.defaults = defaults
         self.storageKey = storageKey
+        self.lastModifiedAt = defaults.object(forKey: storageKey + ".modified") as? Date ?? .distantPast
         if let data = defaults.data(forKey: storageKey),
            let decoded = try? AppJSON.decoder.decode(UserPreferences.self, from: data) {
             self.preferences = decoded
@@ -28,15 +30,30 @@ public final class PreferencesStore: ObservableObject {
     public func update(_ mutate: (inout UserPreferences) -> Void) {
         var next = preferences
         mutate(&next)
+        guard next != preferences else { return }
+        lastModifiedAt = Date()
         preferences = next
     }
 
     public func reset() {
-        preferences = .default
+        update { $0 = .default }
+    }
+
+    /// iPhone supplies shared settings. Keep watch-specific choices and newer
+    /// local changes when a delayed snapshot arrives.
+    public func mergeFromPhone(_ incoming: UserPreferences, modifiedAt: Date) {
+        guard modifiedAt >= lastModifiedAt else { return }
+        var merged = incoming
+        merged.appearance = preferences.appearance
+        merged.confirmBeforeSend = preferences.confirmBeforeSend
+        merged.sendOnDictationComplete = preferences.sendOnDictationComplete
+        lastModifiedAt = modifiedAt
+        preferences = merged
     }
 
     private func persist() {
         guard let data = try? AppJSON.encoder.encode(preferences) else { return }
         defaults.set(data, forKey: storageKey)
+        defaults.set(lastModifiedAt, forKey: storageKey + ".modified")
     }
 }

@@ -72,8 +72,8 @@ public enum SecretRedactor {
         "cookie", "set-cookie", "anthropic-dangerous-direct-browser-access"
     ]
 
-    public static func redact(_ text: String) -> String {
-        var result = text
+    public static func redact(_ text: String, credential: String = "") -> String {
+        var result = credential.isEmpty ? text : text.replacingOccurrences(of: credential, with: "••••••••")
         for rule in rules {
             let range = NSRange(result.startIndex..., in: result)
             result = rule.regex.stringByReplacingMatches(

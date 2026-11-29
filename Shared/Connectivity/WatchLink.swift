@@ -23,8 +23,7 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     private let session: WCSession?
     private let logger = AppLogger(category: "Connectivity")
 
-    /// Unsent envelopes waiting for reachability. API-key envelopes may be
-    /// here briefly; the queue is memory-only and cleared on delivery.
+    /// Credential-free envelopes waiting for activation or retry.
     private var outbox: [SyncEnvelope] = []
 
     private static let defaultInteractiveTimeout: TimeInterval = 15
@@ -58,7 +57,8 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     }
 
     public func send(_ envelope: SyncEnvelope) {
-        guard let session else { return }
+        guard envelope.kind != .apiKeys, envelope.metadata.excludesSecrets,
+              envelope.payload.apiKeys == nil, let session else { return }
         guard session.activationState == .activated else {
             // `updateApplicationContext` throws before activation completes;
             // queue instead of logging an error we are going to retry anyway.
@@ -66,41 +66,6 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
             return
         }
         do {
-            // Keys travel through the live channel only; everything else can be
-            // queued in the application context so the counterpart picks it up
-            // even while its UI is not running.
-            if envelope.kind == .apiKeys {
-                let dictionary = try SyncCodec.messageDictionary(for: envelope)
-                guard session.isReachable else {
-                    lastError = "对端不可达，稍后重试同步 API Key"
-                    logger.error("API key sync deferred: counterpart unreachable")
-                    // Keep it in memory only; never persist secret material.
-                    enqueueOutbox(envelope)
-                    return
-                }
-                session.sendMessage(dictionary) { [weak self] reply in
-                    guard let ack = SyncCodec.envelope(from: reply),
-                          let ackPayload = ack.payload.ack,
-                          let error = ackPayload.error else { return }
-                    // The reply handler runs on a WatchConnectivity queue, not
-                    // necessarily the main actor.
-                    Task { @MainActor in
-                        self?.lastError = error
-                        self?.logger.error("API key sync rejected: \(error)")
-                    }
-                } errorHandler: { [weak self] error in
-                    Task { @MainActor in
-                        self?.lastError = error.localizedDescription
-                        // Delivery failed (peer gone mid-flight): keep the key
-                        // for the next reachability change, but never let an
-                        // older key displace a newer one already queued.
-                        self?.enqueueOutbox(envelope, replacingExisting: false)
-                    }
-                }
-                lastSyncDate = Date()
-                return
-            }
-
             switch envelope.kind {
             case .chatHistory, .incremental, .resyncRequest:
                 // `updateApplicationContext` keeps only the newest dictionary;
@@ -115,7 +80,6 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
                 try session.updateApplicationContext(dictionary)
             }
             lastError = nil
-            lastSyncDate = Date()
         } catch SyncCodecError.payloadTooLarge {
             // Retrying cannot shrink the payload; report it instead of looping
             // through the outbox on every reachability change.
@@ -190,17 +154,9 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
         delegate?.watchLink(self, didChangeState: next)
     }
 
-    private func enqueueOutbox(_ envelope: SyncEnvelope, replacingExisting: Bool = true) {
-        if envelope.kind == .apiKeys,
-           let reference = envelope.payload.apiKeys?.first?.reference {
-            // A newer key for the same provider supersedes the queued one, but
-            // an older retry must never displace it.
-            if let index = outbox.firstIndex(where: {
-                $0.kind == .apiKeys && $0.payload.apiKeys?.first?.reference == reference
-            }) {
-                guard replacingExisting else { return }
-                outbox.remove(at: index)
-            }
+    private func enqueueOutbox(_ envelope: SyncEnvelope) {
+        if envelope.kind == .configuration {
+            outbox.removeAll { $0.kind == .configuration }
         }
         outbox.append(envelope)
         if outbox.count > Self.maxOutboxCount {
@@ -211,7 +167,6 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     private func flushOutbox() {
         guard let session,
               session.activationState == .activated,
-              session.isReachable,
               !outbox.isEmpty else { return }
         let pending = outbox
         outbox.removeAll()
@@ -280,14 +235,16 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     }
 
     nonisolated public func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        guard let envelope = SyncCodec.envelope(from: applicationContext) else { return }
+        guard let envelope = SyncCodec.envelope(from: applicationContext),
+              envelope.kind != .apiKeys, envelope.payload.apiKeys == nil else { return }
         Task { @MainActor in
             await handle(envelope: envelope)
         }
     }
 
     nonisolated public func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        guard let envelope = SyncCodec.envelope(from: userInfo) else { return }
+        guard let envelope = SyncCodec.envelope(from: userInfo),
+              envelope.kind != .apiKeys, envelope.payload.apiKeys == nil else { return }
         Task { @MainActor in
             await handle(envelope: envelope)
         }
@@ -296,13 +253,18 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     /// Applies the envelope first and only then answers the sender, so an ack
     /// can no longer claim success for data the coordinator failed to write.
     private func handle(envelope: SyncEnvelope, reply: ReplyBox? = nil) async {
-        lastSyncDate = Date()
-
         var failure: String?
         if let envelopeHandler {
             failure = await envelopeHandler(envelope)
         } else {
             delegate?.watchLink(self, didReceive: envelope)
+        }
+
+        if let failure {
+            lastError = failure
+        } else if envelope.kind == .configuration || envelope.kind == .apiKeys {
+            lastError = nil
+            lastSyncDate = Date()
         }
 
         // Never ack an ack: that would let two devices ping-pong replies.

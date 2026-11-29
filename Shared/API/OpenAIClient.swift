@@ -34,7 +34,10 @@ public struct OpenAIClient: AIChatProviding {
         } catch {
             throw APIError.decodingFailed("models 响应不是预期的 JSON 结构")
         }
-        return (decoded.data ?? [])
+        guard let models = decoded.data else {
+            throw APIError.decodingFailed("服务器已响应，但 /models 未返回模型列表")
+        }
+        return models
             // Embedding / speech / image / moderation models cannot answer a
             // chat completion; listing them only makes the picker unusable.
             .filter { Self.isChatModel($0.id) }
@@ -70,7 +73,7 @@ public struct OpenAIClient: AIChatProviding {
             throw APIError.decodingFailed("chat/completions 响应不是预期的 JSON 结构")
         }
         if let error = chunk.error {
-            throw Self.mapBodyError(error)
+            throw Self.mapBodyError(error, apiKey: request.apiKey)
         }
         guard let choice = chunk.choices?.first else {
             throw APIError.decodingFailed("响应中没有 choices")
@@ -126,7 +129,7 @@ public struct OpenAIClient: AIChatProviding {
                             return false
                         }
                         if let error = chunk.error {
-                            throw Self.mapBodyError(error)
+                            throw Self.mapBodyError(error, apiKey: request.apiKey)
                         }
                         if let total = chunk.usage?.totalTokens {
                             continuation.yield(.usage(totalTokens: total))
@@ -241,12 +244,13 @@ public struct OpenAIClient: AIChatProviding {
                 message: "服务可达，但未提供 /models 接口，请手动填写模型 ID"
             )
         }
-        try Self.ensureSuccess(response, data: data)
+        try Self.ensureSuccess(response, data: data, request: request)
 
-        var count = 0
-        if let decoded = try? Self.makeDecoder().decode(ModelsResponseDTO.self, from: data) {
-            count = decoded.data?.count ?? 0
+        guard let decoded = try? Self.makeDecoder().decode(ModelsResponseDTO.self, from: data),
+              let models = decoded.data else {
+            throw APIError.decodingFailed("服务器已响应，但 /models 未返回模型列表")
         }
+        let count = models.filter { Self.isChatModel($0.id) }.count
         return ConnectivityTestResult(latencyMilliseconds: latency, modelCount: count)
     }
 
@@ -319,9 +323,10 @@ public struct OpenAIClient: AIChatProviding {
         )
     }
 
-    private static func ensureSuccess(_ response: HTTPURLResponse, data: Data) throws {
+    private static func ensureSuccess(_ response: HTTPURLResponse, data: Data, request: URLRequest) throws {
         guard (200..<300).contains(response.statusCode) else {
-            throw APIError.from(status: response.statusCode, body: String(decoding: data, as: UTF8.self))
+            let detail = request.redactingCredential(in: String(decoding: data, as: UTF8.self))
+            throw APIError.from(status: response.statusCode, body: detail)
         }
     }
 
@@ -341,7 +346,7 @@ public struct OpenAIClient: AIChatProviding {
                 if acceptedStatuses.contains(response.statusCode) {
                     return (data, response)
                 }
-                try ensureSuccess(response, data: data)
+                try ensureSuccess(response, data: data, request: request)
                 return (data, response)
             } catch {
                 let mapped = APIError.from(error)
@@ -369,8 +374,12 @@ public struct OpenAIClient: AIChatProviding {
         return !nonChatMarkers.contains(where: { lowered.contains($0) })
     }
 
-    private static func mapBodyError(_ error: APIErrorDTO) -> APIError {
-        let text = [error.message, error.type, error.code].compactMap { $0 }.joined(separator: " · ")
+    private static func mapBodyError(_ error: APIErrorDTO, apiKey: String) -> APIError {
+        let message = error.message.map { SecretRedactor.redact($0, credential: apiKey) }
+        let text = SecretRedactor.redact(
+            [error.message, error.type, error.code].compactMap { $0 }.joined(separator: " · "),
+            credential: apiKey
+        )
         // Some servers put the machine readable reason in `type` instead of
         // `code`; both are checked.
         let key = (error.code ?? error.type)?.lowercased() ?? ""
@@ -380,13 +389,13 @@ public struct OpenAIClient: AIChatProviding {
         case "insufficient_quota", "insufficient_user_quota", "billing_hard_limit_reached":
             return .insufficientQuota
         case "model_not_found", "model_not_available", "model_decommissioned":
-            return .modelNotFound(error.message ?? "unknown")
+            return .modelNotFound(message ?? "未知模型")
         case "context_length_exceeded", "string_above_max_length", "max_tokens_exceeded":
             return .payloadTooLarge
         case "rate_limit_exceeded", "too_many_requests", "overloaded_error":
             return .rateLimited
         case "server_error", "internal_error", "api_error":
-            return .http(status: 500, message: error.message)
+            return .http(status: 500, message: message)
         default:
             break
         }

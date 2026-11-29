@@ -112,7 +112,6 @@ targets:
     deploymentTarget: "11.0"
     sources:
       - path: WatchWidgets
-      - path: Shared
     info:
       path: WatchWidgets/Info.plist
       properties:

@@ -146,12 +146,13 @@ public struct DataExporter: Sendable {
     }
 
     private static func strippingCredentials(from url: URL) -> URL {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              components.user != nil || components.password != nil else {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return url
         }
         components.user = nil
         components.password = nil
+        components.query = nil
+        components.fragment = nil
         return components.url ?? url
     }
 

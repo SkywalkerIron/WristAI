@@ -76,7 +76,7 @@ public struct ServiceConfiguration {
         return models.filter { ready.contains($0.providerID) }
     }
 
-    private static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
+    static func sameOrigin(_ lhs: URL, _ rhs: URL) -> Bool {
         lhs.scheme?.lowercased() == rhs.scheme?.lowercased()
             && lhs.host?.lowercased() == rhs.host?.lowercased()
             && (lhs.port ?? 443) == (rhs.port ?? 443)

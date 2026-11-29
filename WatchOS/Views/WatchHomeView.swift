@@ -5,6 +5,7 @@ struct WatchHomeView: View {
     @EnvironmentObject private var container: WatchContainer
     @EnvironmentObject private var preferences: PreferencesStore
     @EnvironmentObject private var sync: SyncCoordinator
+    @ObservedObject private var shortcuts = WatchQuickActions.shared
     @State private var model: AIModel?
     @State private var assistant = AssistantProfile.builtInDefault
     @State private var sheet: HomeSheet?
@@ -16,7 +17,7 @@ struct WatchHomeView: View {
     @State private var loading = true
     @State private var configurationError: String?
     @State private var error: String?
-    @State private var quickAction: String?
+    @State private var quickAction: WatchQuickActions.Action?
     @State private var refreshID = UUID()
 
     var body: some View {
@@ -66,7 +67,10 @@ struct WatchHomeView: View {
                 WatchChatView(session: session, initialPrompt: initialPrompt)
             }
             .onChange(of: activeSession) { _, session in
-                if session == nil { initialPrompt = nil }
+                if session == nil {
+                    initialPrompt = nil
+                    runQuickAction()
+                }
             }
             .sheet(item: $sheet, onDismiss: finishSheet) { item in
                 switch item {
@@ -94,10 +98,19 @@ struct WatchHomeView: View {
                 refreshID = UUID()
                 WatchPromptInput.play(.success, preferences: preferences.preferences)
             }
+            .onReceive(shortcuts.$action) { action in
+                guard action != nil else { return }
+                Task {
+                    if let action = shortcuts.take() { queueQuickAction(action) }
+                }
+            }
             .onOpenURL { url in
                 guard url.scheme == "wristai" else { return }
-                quickAction = url.host
-                refreshID = UUID()
+                switch url.host {
+                case "new-chat": queueQuickAction(.newChat)
+                case "dictation", "voice": queueQuickAction(.dictation)
+                default: break
+                }
             }
             .alert("无法继续", isPresented: Binding(
                 get: { error != nil },
@@ -223,15 +236,21 @@ struct WatchHomeView: View {
         }
     }
 
+    private func queueQuickAction(_ action: WatchQuickActions.Action) {
+        quickAction = action
+        if sheet != nil { sheet = nil }
+        if activeSession != nil { activeSession = nil }
+        refreshID = UUID()
+    }
+
     private func runQuickAction() {
         guard let action = quickAction, sheet == nil, activeSession == nil else { return }
         quickAction = nil
-        guard action == "new-chat" || action == "dictation" || action == "voice" else { return }
         guard model != nil else {
             sheet = .services
             return
         }
-        if action == "new-chat" { createSession() } else { beginDictation() }
+        if action == .newChat { createSession() } else { beginDictation() }
     }
 
     private enum HomeSheet: Identifiable {

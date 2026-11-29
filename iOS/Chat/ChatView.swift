@@ -6,6 +6,8 @@ import UIKit
 public struct ChatView: View {
     @EnvironmentObject private var container: AppContainer
     @StateObject private var viewModel = ChatViewModel()
+    @State private var isPlaying = false
+    @FocusState private var composerFocused: Bool
 
     let session: ChatSession
 
@@ -23,8 +25,16 @@ public struct ChatView: View {
         }
         .navigationTitle(viewModel.sessionTitle.isEmpty ? "新对话" : viewModel.sessionTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            viewModel.configure(with: container, session: session)
+        .task {
+            await viewModel.configure(with: container, session: session)
+        }
+        .task {
+            for await playing in await container.speechCoordinator.queue.playbackStates() {
+                isPlaying = playing
+            }
+        }
+        .onDisappear {
+            viewModel.stopGenerating()
         }
         .alert("错误", isPresented: $viewModel.showError) {
             if viewModel.canRetry {
@@ -40,8 +50,7 @@ public struct ChatView: View {
         HStack(spacing: AppSpacing.s) {
             Menu {
                 if viewModel.availableModels.isEmpty {
-                    Button("还没有可用模型，请先在「设置 → API 服务」中添加") {}
-                        .disabled(true)
+                    NavigationLink("配置 API 服务") { ProviderListView() }
                 } else {
                     ForEach(viewModel.availableModels) { model in
                         Button {
@@ -60,7 +69,33 @@ public struct ChatView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .disabled(viewModel.isGenerating)
+            Menu {
+                ForEach(viewModel.assistants) { assistant in
+                    Button {
+                        viewModel.selectAssistant(assistant)
+                    } label: {
+                        if viewModel.assistant?.id == assistant.id {
+                            Label(assistant.name, systemImage: "checkmark")
+                        } else {
+                            Text(assistant.name)
+                        }
+                    }
+                }
+            } label: {
+                Label(viewModel.assistant?.name ?? "助手", systemImage: "sparkles")
+                    .font(.caption)
+            }
+            .disabled(viewModel.isGenerating)
             Spacer()
+            if isPlaying {
+                Button {
+                    viewModel.stopSpeak()
+                } label: {
+                    Image(systemName: "speaker.slash.fill")
+                        .accessibilityLabel("停止朗读")
+                }
+            }
             if viewModel.isGenerating {
                 GeneratingIndicator()
             }
@@ -94,6 +129,12 @@ public struct ChatView: View {
                                 onRetry: retryAction(for: message)
                             )
                             .id(message.id)
+                            .contextMenu {
+                                Button("复制", systemImage: "doc.on.doc") { viewModel.copy(message) }
+                                Button("删除消息", systemImage: "trash", role: .destructive) {
+                                    viewModel.delete(message)
+                                }
+                            }
                         }
                         if viewModel.isGenerating {
                             HStack {
@@ -131,7 +172,8 @@ public struct ChatView: View {
                 .padding(.top, AppSpacing.s)
             }
             HStack(spacing: AppSpacing.s) {
-                TextField("输入消息…", text: $viewModel.inputText, axis: .vertical)
+                TextField("输入消息或使用键盘听写", text: $viewModel.inputText, axis: .vertical)
+                    .focused($composerFocused)
                     .lineLimit(1...4)
                     .padding(AppSpacing.m)
                     .background(AppColors.assistantBubble, in: RoundedRectangle(cornerRadius: AppRadius.medium))
@@ -146,6 +188,7 @@ public struct ChatView: View {
                 } else {
                     Button {
                         viewModel.send()
+                        composerFocused = false
                     } label: {
                         Image(systemName: "arrow.up.circle.fill")
                             .font(.system(size: 28))
@@ -159,7 +202,7 @@ public struct ChatView: View {
     }
 
     private func retryAction(for message: ChatMessage) -> (() -> Void)? {
-        guard message.errorText != nil else { return nil }
+        guard message.role == .assistant, !viewModel.isGenerating, message.id == viewModel.messages.last?.id else { return nil }
         return { viewModel.retry(message) }
     }
 
@@ -187,166 +230,179 @@ public final class ChatViewModel: ObservableObject {
     /// Mirrors the stored session title so auto-titling is visible without
     /// popping the screen (the `ChatSession` passed to `init` never changes).
     @Published var sessionTitle = ""
+    @Published var assistants: [AssistantProfile] = []
+    @Published var assistant: AssistantProfile?
 
     private var container: AppContainer?
     private var session: ChatSession?
-    private var streamTask: Task<Void, Never>?
+    private var generation: ChatTurn?
+    private var isStopping = false
+    private var automaticSpeech = false
     /// Text of a turn that failed before it was persisted, so it can be
     /// restored into the input field instead of being lost.
     private var pendingInput: String?
 
-    public func configure(with container: AppContainer, session: ChatSession) {
+    public func configure(with container: AppContainer, session: ChatSession) async {
+        guard !isGenerating else { return }
         self.container = container
         self.session = session
-        self.sessionTitle = session.title
-        loadHistory()
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let current = try await container.chatStore.fetchSession(id: session.id) ?? session
+            self.session = current
+            sessionTitle = current.title
+            messages = try await container.chatStore.fetchMessages(sessionID: current.id)
+            let services = ServiceConfiguration(store: container.configurationStore, secrets: container.secrets)
+            let visible = try await services.availableModels()
+            availableModels = visible
+            let settings = container.preferencesStore.preferences
+            let preferred = current.modelID ?? settings.defaultModelID
+            model = visible.first(where: { $0.id == preferred })
+                ?? visible.first(where: \.isFavorite) ?? visible.first
+            assistants = try await container.configurationStore.fetchAssistants()
+            if !assistants.contains(where: { $0.id == AssistantProfile.builtInDefault.id }) {
+                assistants.insert(.builtInDefault, at: 0)
+            }
+            let assistantID = current.assistantID ?? settings.defaultAssistantID
+            assistant = assistants.first(where: { $0.id == assistantID })
+                ?? assistants.first(where: \.isDefault) ?? .builtInDefault
+        } catch {
+            presentError(error.localizedDescription)
+        }
     }
 
-    /// Only offer "重试" when there is a user turn to regenerate.
     public var canRetry: Bool {
-        messages.contains { $0.role == .user }
+        !isGenerating && inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && messages.contains { $0.role == .user }
     }
 
     public func isSelected(_ model: AIModel) -> Bool {
         self.model?.id == model.id
     }
 
-    private func loadHistory() {
-        guard let container, let session else { return }
-        isLoading = true
-        Task {
-            do {
-                let stored = try await container.chatStore.fetchMessages(sessionID: session.id)
-                let models = try await container.configurationStore.fetchModels()
-                let visible = models.filter { !$0.isHidden }
-                self.messages = stored
-                self.availableModels = visible
-                if self.model == nil {
-                    let preferred = session.modelID ?? container.preferencesStore.preferences.defaultModelID
-                    var resolved: AIModel?
-                    if let preferred {
-                        resolved = visible.first(where: { $0.id == preferred })
-                    }
-                    if resolved == nil {
-                        resolved = visible.first(where: { $0.isFavorite })
-                    }
-                    if resolved == nil {
-                        resolved = visible.first
-                    }
-                    self.model = resolved
-                }
-            } catch {
-                self.presentError("加载聊天记录失败：\(APIError.from(error).errorDescription)")
-            }
-            self.isLoading = false
-        }
-    }
-
     public func send() {
         let text = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        guard let container, let session else { return }
-        guard let model else {
-            presentError("请先选择一个模型")
-            return
-        }
-
-        inputText = ""
-        pendingInput = text
-        isGenerating = true
-        streamingReasoning = nil
-        streamTask?.cancel()
-
-        streamTask = Task { [weak self] in
-            guard let self else { return }
-            let assistant = await self.resolveAssistant()
-            let request = TurnRequest(
-                session: session,
-                history: self.messages,
-                input: text,
-                model: model,
-                assistant: assistant,
-                preferences: container.preferencesStore.preferences
-            )
-            do {
-                for try await event in container.chatService.turn(request) {
-                    self.handle(event)
-                }
-            } catch {
-                self.handleError(error)
-            }
-        }
-    }
-
-    private func resolveAssistant() async -> AssistantProfile {
-        guard let container,
-              let id = container.preferencesStore.preferences.defaultAssistantID else {
-            return .builtInDefault
-        }
-        let assistants = (try? await container.configurationStore.fetchAssistants()) ?? []
-        return assistants.first(where: { $0.id == id }) ?? .builtInDefault
+        generate(input: text)
     }
 
     public func stopGenerating() {
-        streamTask?.cancel()
-        streamTask = nil
-        pendingInput = nil
-        // Update the UI immediately instead of waiting for the cancellation
-        // error to travel back through the stream.
-        if let id = streamingMessageID,
-           let index = messages.firstIndex(where: { $0.id == id }) {
-            messages[index].isStreaming = false
-            if messages[index].content.isEmpty {
-                messages[index].content = "（已停止生成）"
-            }
-        }
-        isGenerating = false
-        streamingMessageID = nil
-        streamingReasoning = nil
+        guard isGenerating else { return }
+        isStopping = true
+        generation?.stop()
+        stopSpeak()
     }
 
     public func retry(_ message: ChatMessage? = nil) {
+        guard !isGenerating, message == nil || message?.id == messages.last?.id else { return }
+        generate(input: nil)
+    }
+
+    public func delete(_ message: ChatMessage) {
+        guard !isGenerating, let container, let session else { return }
+        Task {
+            do {
+                try await container.chatStore.deleteMessage(id: message.id)
+                messages = try await container.chatStore.fetchMessages(sessionID: session.id)
+            } catch {
+                presentError(error.localizedDescription)
+            }
+        }
+    }
+
+    public func selectAssistant(_ assistant: AssistantProfile) {
+        self.assistant = assistant
         guard let container, let session else { return }
+        Task {
+            do {
+                guard var latest = try await container.chatStore.fetchSession(id: session.id) else { return }
+                latest.assistantID = assistant.id
+                try await container.chatStore.updateSession(latest)
+                self.session = latest
+            } catch {
+                presentError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func generate(input: String?) {
+        guard !isGenerating, !isLoading, let container, let session else { return }
         guard let model else {
-            presentError("请先选择一个模型")
+            presentError("请先添加 API 服务并选择模型。")
             return
         }
-        streamTask?.cancel()
-
-        // Without an explicit target, regenerate the last failed/empty answer.
-        let target = message ?? messages.last(where: {
-            $0.role == .assistant && ($0.errorText != nil || $0.content.isEmpty)
-        })
-        if let target {
-            messages.removeAll { $0.id == target.id }
-            Task {
-                // Drop the failed placeholder so it cannot come back on reload.
-                try? await container.chatStore.deleteMessage(id: target.id)
-            }
-        }
-
-        let history = messages
+        if input != nil { inputText = "" }
+        pendingInput = input
         isGenerating = true
+        isStopping = false
         streamingReasoning = nil
-        streamTask = Task { [weak self] in
-            guard let self else { return }
-            let assistant = await self.resolveAssistant()
-            let request = TurnRequest(
-                session: session,
-                history: history,
-                input: nil,
-                model: model,
-                assistant: assistant,
-                preferences: container.preferencesStore.preferences
-            )
+        let settings = container.preferencesStore.preferences
+        let selectedAssistant = assistant
+        let startedAt = Date()
+        automaticSpeech = settings.voiceEnabled && settings.voiceSettings.autoSpeak
+
+        Task {
+            defer {
+                generation = nil
+                isGenerating = false
+                isStopping = false
+                streamingMessageID = nil
+                streamingReasoning = nil
+                container.syncCoordinator.pushChatChanges(sessionID: session.id, since: startedAt)
+            }
             do {
-                for try await event in container.chatService.turn(request) {
-                    self.handle(event)
+                await container.speechCoordinator.queue.clear()
+                guard !isStopping else {
+                    restoreDraft()
+                    return
+                }
+                let history = try await container.chatStore.fetchMessages(sessionID: session.id)
+                messages = history
+                if input == nil, let last = history.last, last.role == .assistant, last.errorText != nil {
+                    try await container.chatStore.deleteMessage(id: last.id)
+                    messages.removeAll { $0.id == last.id }
+                }
+                guard !isStopping else {
+                    restoreDraft()
+                    return
+                }
+                let request = TurnRequest(
+                    session: session, history: history, input: input, model: model,
+                    assistant: selectedAssistant, preferences: settings
+                )
+                let turn = container.chatService.beginTurn(request)
+                generation = turn
+                var reply = ""
+                let voice = settings.voiceSettings
+                var chunker = container.speechCoordinator.streamChunker(settings: voice)
+                for try await event in turn.events {
+                    handle(event)
+                    if case .contentDelta(let delta) = event {
+                        reply += delta
+                        if automaticSpeech, let chunk = chunker.feed(fullText: reply) {
+                            await container.speechCoordinator.enqueue(chunk, settings: voice)
+                        }
+                    }
+                    if case .completed(let message) = event, automaticSpeech,
+                       let chunk = chunker.feed(fullText: message.content, isFinal: true) {
+                        await container.speechCoordinator.enqueue(chunk, settings: voice)
+                    }
                 }
             } catch {
-                self.handleError(error)
+                restoreDraft()
+                if !isStopping && APIError.from(error) != .cancelled {
+                    presentError(error.localizedDescription)
+                }
             }
         }
+    }
+
+    private func restoreDraft() {
+        if let pendingInput, inputText.isEmpty {
+            inputText = pendingInput
+        }
+        pendingInput = nil
     }
 
     public func selectModel(_ model: AIModel) {
@@ -377,6 +433,7 @@ public final class ChatViewModel: ObservableObject {
     }
 
     public func stopSpeak() {
+        automaticSpeech = false
         container?.speechCoordinator.stop()
     }
 
@@ -405,48 +462,14 @@ public final class ChatViewModel: ObservableObject {
             } else {
                 messages.append(message)
             }
-            isGenerating = false
-            streamingMessageID = nil
-            streamingReasoning = nil
             refreshSessionTitle()
         case .failed(let message, let error):
             if let index = messages.firstIndex(where: { $0.id == message.id }) {
                 messages[index] = message
             }
-            isGenerating = false
-            streamingMessageID = nil
-            streamingReasoning = nil
+            stopSpeak()
             presentError(error.errorDescription)
         }
-    }
-
-    private func handleError(_ error: Error) {
-        // Cancellation is a user action ("停止生成"), never an error banner.
-        if error is CancellationError {
-            pendingInput = nil
-            resetAfterCancellation()
-            return
-        }
-        let apiError = APIError.from(error)
-        if apiError == .cancelled {
-            pendingInput = nil
-            resetAfterCancellation()
-            return
-        }
-        // The turn may have failed before the user message was stored; put the
-        // text back so it does not have to be typed again.
-        if let pending = pendingInput, inputText.isEmpty {
-            inputText = pending
-        }
-        pendingInput = nil
-        resetAfterCancellation()
-        presentError(apiError.errorDescription)
-    }
-
-    private func resetAfterCancellation() {
-        isGenerating = false
-        streamingMessageID = nil
-        streamingReasoning = nil
     }
 
     private func refreshSessionTitle() {

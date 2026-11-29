@@ -132,6 +132,9 @@ public enum SyncCodec {
     /// `updateApplicationContext`. Large payloads are rejected up-front instead
     /// of being silently dropped by the system.
     public static func applicationContext(for envelope: SyncEnvelope) throws -> [String: Any] {
+        guard envelope.kind != .apiKeys, envelope.metadata.excludesSecrets, envelope.payload.apiKeys == nil else {
+            throw SyncCodecError.secretInBackgroundPayload
+        }
         let dictionary = try messageDictionary(for: envelope)
         let encoded = try PropertyListSerialization.data(
             fromPropertyList: dictionary,
@@ -148,6 +151,7 @@ public enum SyncCodec {
 public enum SyncCodecError: Error, Equatable, Sendable, LocalizedError {
     case unsupportedSchema(Int)
     case payloadTooLarge
+    case secretInBackgroundPayload
 
     public var errorDescription: String? {
         switch self {
@@ -155,6 +159,8 @@ public enum SyncCodecError: Error, Equatable, Sendable, LocalizedError {
             return "同步数据版本（\(version)）高于当前 App 支持的版本，请更新 App"
         case .payloadTooLarge:
             return "同步数据过大，无法通过手表连接传输"
+        case .secretInBackgroundPayload:
+            return "API Key 只可通过实时同步发送。"
         }
     }
 }

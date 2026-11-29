@@ -284,6 +284,7 @@ final class WatchChatViewModel: ObservableObject {
         isStopping = false
         error = nil
         let settings = container.preferencesStore.preferences
+        let startedAt = Date()
         automaticSpeech = settings.voiceEnabled && settings.voiceSettings.autoSpeak
         Task {
             defer {
@@ -291,6 +292,7 @@ final class WatchChatViewModel: ObservableObject {
                 streamingID = nil
                 isGenerating = false
                 isStopping = false
+                container.syncCoordinator.pushChatChanges(sessionID: session.id, since: startedAt)
             }
             do {
                 await container.speechCoordinator.queue.clear()

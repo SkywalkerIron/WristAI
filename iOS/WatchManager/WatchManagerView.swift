@@ -4,6 +4,7 @@ import Combine
 /// Watch management screen: link state, sync status, and settings.
 public struct WatchManagerView: View {
     @EnvironmentObject private var container: AppContainer
+    @EnvironmentObject private var sync: SyncCoordinator
     @StateObject private var viewModel = WatchManagerViewModel()
 
     public init() {}
@@ -42,9 +43,9 @@ public struct WatchManagerView: View {
 
                 Section("同步") {
                     HStack {
-                        Label("上次同步", systemImage: "arrow.clockwise")
+                        Label("上次确认", systemImage: "arrow.clockwise")
                         Spacer()
-                        if let date = viewModel.lastSyncDate {
+                        if let date = sync.lastConfigurationConfirmedAt {
                             Text(date, style: .relative)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -54,9 +55,17 @@ public struct WatchManagerView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    LabeledContent("配置版本", value: String(sync.dataVersion))
+                    if let error = sync.lastConfigurationError {
+                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    if sync.pendingSync {
+                        ProgressView("等待手表确认")
+                    }
                     Button("立即同步配置") {
                         viewModel.syncConfiguration()
                     }
+                    .disabled(sync.pendingSync)
                     Toggle("同步聊天记录", isOn: $viewModel.syncChatHistory)
                         .onChange(of: viewModel.syncChatHistory) { _, newValue in
                             container.preferencesStore.update { prefs in prefs.syncChatHistory = newValue }
@@ -64,15 +73,8 @@ public struct WatchManagerView: View {
                 }
 
                 Section("手表网络") {
-                    Picker("联网模式", selection: $viewModel.networkingMode) {
-                        ForEach(WatchNetworkingMode.allCases, id: \.self) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .onChange(of: viewModel.networkingMode) { _, newValue in
-                        container.preferencesStore.update { prefs in prefs.watchNetworkingMode = newValue }
-                    }
-                    Text("直连模式下手表自行请求 API；中继模式通过 iPhone 转发，仅当手机可达时可用。")
+                    Label("手表直连", systemImage: "network")
+                    Text("手表用本地配置连接 API。若侧载后手表未安装，仍可在 iPhone 上完成配置和聊天。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -90,9 +92,7 @@ public struct WatchManagerView: View {
 public final class WatchManagerViewModel: ObservableObject {
     @Published var linkState: WatchLinkState = .inactive
     @Published var lastError: String?
-    @Published var lastSyncDate: Date?
     @Published var syncChatHistory = true
-    @Published var networkingMode: WatchNetworkingMode = .direct
 
     private var container: AppContainer?
     private var cancellables = Set<AnyCancellable>()
@@ -103,7 +103,6 @@ public final class WatchManagerViewModel: ObservableObject {
         cancellables.removeAll()
         self.container = container
         syncChatHistory = container.preferencesStore.preferences.syncChatHistory
-        networkingMode = container.preferencesStore.preferences.watchNetworkingMode
 
         guard let link = container.watchLink as? WatchLink else {
             linkState = container.watchLink.state
@@ -111,7 +110,6 @@ public final class WatchManagerViewModel: ObservableObject {
         }
         linkState = link.state
         lastError = link.lastError
-        lastSyncDate = link.lastSyncDate
         link.$state
             .sink { [weak self] state in
                 Task { @MainActor in self?.linkState = state }
@@ -122,11 +120,7 @@ public final class WatchManagerViewModel: ObservableObject {
                 Task { @MainActor in self?.lastError = error }
             }
             .store(in: &cancellables)
-        link.$lastSyncDate
-            .sink { [weak self] date in
-                Task { @MainActor in self?.lastSyncDate = date }
-            }
-            .store(in: &cancellables)
+
     }
 
     public func refresh() {

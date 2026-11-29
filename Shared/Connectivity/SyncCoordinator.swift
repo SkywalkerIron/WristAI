@@ -17,6 +17,8 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     @Published public private(set) var dataVersion: Int = 0
     @Published public private(set) var lastSyncAt: Date?
     @Published public private(set) var pendingSync: Bool = false
+    @Published public private(set) var lastConfigurationConfirmedAt: Date?
+    @Published public private(set) var lastConfigurationError: String?
 
     private let link: any WatchLinking
     private let chatStore: any ChatStore
@@ -30,7 +32,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     /// Last time the counterpart was asked for a full resync.
     private var lastResyncRequestAt: Date = .distantPast
     /// Highest configuration snapshot version whose preferences were adopted.
-    private var appliedConfigurationVersion = 0
+    private var appliedPhonePreferencesAt: Date = .distantPast
 
     /// Incoming envelopes are applied strictly in arrival order. One `Task`
     /// per envelope used to race: two chunks of the same history could be
@@ -84,51 +86,107 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
 
     /// Sends the full configuration (no secrets) plus all API keys.
     public func pushConfiguration() {
-        // Increment on the main actor before starting the task, otherwise two
-        // concurrent pushes can read the same version.
+        guard !pendingSync else { return }
         dataVersion += 1
         let version = dataVersion
         pendingSync = true
+        lastConfigurationError = nil
         Task {
-            let providers = ((try? await configurationStore.fetchProviders()) ?? []).map(Self.sanitized)
-            let models = (try? await configurationStore.fetchModels()) ?? []
-            let assistants = (try? await configurationStore.fetchAssistants()) ?? []
-            let snapshot = ConfigurationSnapshot(
-                providers: providers,
-                models: models,
-                assistants: assistants,
-                preferences: preferences.preferences,
-                voice: preferences.preferences.voiceSettings,
-                version: version
-            )
-            link.send(SyncEnvelope(
-                kind: .configuration,
-                deviceID: link.deviceID,
-                metadata: SyncMetadata(
-                    dataVersion: version,
-                    origin: origin,
-                    isFullSnapshot: true,
-                    excludesSecrets: true
-                ),
-                payload: SyncPayload(configuration: snapshot)
-            ))
+            defer { pendingSync = false }
+            do {
+                let providers = try await configurationStore.fetchProviders().map(Self.sanitized)
+                let models = try await configurationStore.fetchModels()
+                let assistants = try await configurationStore.fetchAssistants()
+                let snapshot = ConfigurationSnapshot(
+                    providers: providers,
+                    models: models,
+                    assistants: assistants,
+                    preferences: preferences.preferences,
+                    voice: preferences.preferences.voiceSettings,
+                    version: version,
+                    preferencesUpdatedAt: preferences.lastModifiedAt
+                )
+                let configuration = makeEnvelope(.configuration, version: version, payload: SyncPayload(configuration: snapshot))
+                guard link.state.isReachable else {
+                    link.send(configuration)
+                    lastConfigurationError = "对端暂时不可达。配置等待投递，API Key 会在可达后重试。"
+                    return
+                }
 
-            // Keys go one by one through the live channel.
-            for provider in providers where !provider.apiKeyReference.isEmpty {
-                guard let key = try? secrets.get(provider.apiKeyReference), !key.isEmpty else { continue }
-                link.send(SyncEnvelope(
-                    kind: .apiKeys,
-                    deviceID: link.deviceID,
-                    metadata: SyncMetadata(
-                        dataVersion: version,
-                        origin: origin,
-                        isFullSnapshot: false,
-                        excludesSecrets: false
-                    ),
-                    payload: SyncPayload(apiKeys: [
-                        APIKeyPayload(providerID: provider.id, reference: provider.apiKeyReference, apiKey: key)
-                    ])
+                try await requireAcknowledgement(of: configuration)
+                let modelProviderIDs = Set(models.filter { !$0.isHidden }.map(\.providerID))
+                for provider in providers where modelProviderIDs.contains(provider.id) && !provider.isArchived {
+                    guard let current = try await configurationStore.fetchProviders().first(where: { $0.id == provider.id }),
+                          current.updatedAt == provider.updatedAt else {
+                        throw PeerSyncError.rejected("服务在同步期间发生变更，请重新同步。")
+                    }
+                    guard let key = try secrets.get(provider.apiKeyReference), !key.isEmpty else {
+                        throw APIError.missingAPIKey
+                    }
+                    let payload = APIKeyPayload(
+                        providerID: provider.id,
+                        reference: provider.apiKeyReference,
+                        apiKey: key,
+                        providerUpdatedAt: provider.updatedAt
+                    )
+                    try await requireAcknowledgement(of: makeEnvelope(
+                        .apiKeys, version: version, payload: SyncPayload(apiKeys: [payload])
+                    ))
+                }
+                lastConfigurationConfirmedAt = Date()
+            } catch {
+                lastConfigurationError = error.localizedDescription
+            }
+        }
+    }
+
+    private func makeEnvelope(_ kind: SyncKind, version: Int, payload: SyncPayload) -> SyncEnvelope {
+        SyncEnvelope(
+            kind: kind,
+            deviceID: link.deviceID,
+            metadata: SyncMetadata(
+                dataVersion: version,
+                origin: origin,
+                isFullSnapshot: kind == .configuration,
+                excludesSecrets: kind != .apiKeys
+            ),
+            payload: payload
+        )
+    }
+
+    private func requireAcknowledgement(of envelope: SyncEnvelope) async throws {
+        let response = try await link.sendInteractive(envelope)
+        guard let ack = response.payload.ack, ack.acknowledgedID == envelope.id else {
+            throw APIError.invalidResponse
+        }
+        if let error = ack.error { throw PeerSyncError.rejected(error) }
+    }
+
+    private enum PeerSyncError: LocalizedError {
+        case rejected(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .rejected(let message): return message
+            }
+        }
+    }
+
+    /// Queue a finalized turn through WatchConnectivity's background transport.
+    public func pushChatChanges(sessionID: UUID, since date: Date) {
+        guard preferences.preferences.syncChatHistory else { return }
+        Task {
+            do {
+                guard let session = try await chatStore.fetchSession(id: sessionID) else { return }
+                let changes = try await chatStore.changes(since: date)
+                let messages = changes.messages.filter { $0.sessionID == sessionID && !$0.isStreaming }
+                guard !messages.isEmpty else { return }
+                link.send(makeEnvelope(
+                    .incremental, version: dataVersion,
+                    payload: SyncPayload(sessions: [session], messages: messages)
                 ))
+            } catch {
+                logger.error("Could not queue changes for the completed conversation turn")
             }
         }
     }
@@ -268,24 +326,29 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         // them would duplicate history and bump versions on both sides.
         guard envelope.deviceID != link.deviceID else { return nil }
         guard !appliedEnvelopeIDs.contains(envelope.id) else { return nil }
-        markApplied(envelope.id)
-
-        lastSyncAt = Date()
+        let failure: String?
         switch envelope.kind {
         case .configuration:
-            return await applyConfiguration(envelope)
+            failure = await applyConfiguration(envelope)
         case .chatHistory, .incremental:
-            return await applyChat(envelope)
+            failure = await applyChat(envelope)
         case .apiKeys:
-            return applyKeys(envelope)
+            failure = await applyKeys(envelope)
         case .resyncRequest:
             pushConfiguration()
             pushChatHistory()
-            return nil
+            failure = nil
         case .ack:
-            pendingSync = false
-            return nil
+            failure = envelope.payload.ack?.error
         }
+
+        if failure == nil {
+            markApplied(envelope.id)
+            if envelope.kind == .configuration || envelope.kind == .apiKeys {
+                lastSyncAt = Date()
+            }
+        }
+        return failure
     }
 
     private func markApplied(_ id: UUID) {
@@ -317,6 +380,10 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
                 winner = provider
             }
             do {
+                if let local = existing.first(where: { $0.id == winner.id }),
+                   !ServiceConfiguration.sameOrigin(local.baseURL, winner.baseURL) {
+                    try secrets.remove(local.apiKeyReference)
+                }
                 try await configurationStore.saveProvider(winner)
             } catch {
                 failure = failure ?? error.localizedDescription
@@ -341,23 +408,12 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
             }
         }
 
-        // Preferences are whole-value: adopting an older snapshot would undo a
-        // newer edit, so only a snapshot at least as new as the last applied
-        // one is allowed to replace them.
-        if snapshot.version >= appliedConfigurationVersion {
-            appliedConfigurationVersion = snapshot.version
-            let local = preferences.preferences
-            var merged = snapshot.preferences
-            // Device-local switches never travel: the networking mode only
-            // makes sense on the watch, and appearance is per screen.
-            merged.watchNetworkingMode = local.watchNetworkingMode
-            merged.appearance = local.appearance
-            merged.voiceSettings = snapshot.voice
-            preferences.update { $0 = merged }
+        if failure == nil, origin == .watch, envelope.metadata.origin == .phone,
+           let updatedAt = snapshot.preferencesUpdatedAt, updatedAt > appliedPhonePreferencesAt {
+            appliedPhonePreferencesAt = updatedAt
+            preferences.mergeFromPhone(snapshot.preferences, modifiedAt: updatedAt)
         }
 
-        dataVersion = max(dataVersion, snapshot.version)
-        pendingSync = false
         return failure
     }
 
@@ -455,15 +511,26 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         return failure
     }
 
-    private func applyKeys(_ envelope: SyncEnvelope) -> String? {
-        guard let keys = envelope.payload.apiKeys else { return nil }
+    private func applyKeys(_ envelope: SyncEnvelope) async -> String? {
+        guard let keys = envelope.payload.apiKeys, !keys.isEmpty else { return "密钥数据为空。" }
+        guard let providers = try? await configurationStore.fetchProviders() else {
+            return "无法读取接收端的服务配置。"
+        }
         var failure: String?
         for payload in keys {
             // Only the canonical provider-key namespace is writable; never let
             // a peer choose an arbitrary Keychain account name.
             guard payload.reference == SecretStoreKeys.apiKeyReference(for: payload.providerID) else {
-                failure = failure ?? "忽略了非法的密钥引用：\(payload.reference)"
+                failure = failure ?? "密钥引用与服务不匹配。"
                 logger.error("rejected API key payload with foreign reference")
+                continue
+            }
+            guard let provider = providers.first(where: { $0.id == payload.providerID }),
+                  provider.apiKeyReference == payload.reference,
+                  let version = payload.providerUpdatedAt,
+                  abs(provider.updatedAt.timeIntervalSince(version)) < 0.001,
+                  !payload.apiKey.isEmpty else {
+                failure = failure ?? "接收端服务版本已变更，请同步配置后重试 API Key。"
                 continue
             }
             do {

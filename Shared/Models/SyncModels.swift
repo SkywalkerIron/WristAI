@@ -136,6 +136,7 @@ public struct ConfigurationSnapshot: Codable, Hashable, Sendable {
     public var voice: VoiceSettings
     public var version: Int
     public var generatedAt: Date
+    public var preferencesUpdatedAt: Date?
 
     public init(
         providers: [APIProvider],
@@ -144,7 +145,8 @@ public struct ConfigurationSnapshot: Codable, Hashable, Sendable {
         preferences: UserPreferences,
         voice: VoiceSettings,
         version: Int,
-        generatedAt: Date = Date()
+        generatedAt: Date = Date(),
+        preferencesUpdatedAt: Date? = nil
     ) {
         self.providers = providers
         self.models = models
@@ -153,6 +155,7 @@ public struct ConfigurationSnapshot: Codable, Hashable, Sendable {
         self.voice = voice
         self.version = version
         self.generatedAt = generatedAt
+        self.preferencesUpdatedAt = preferencesUpdatedAt
     }
 }
 
@@ -162,10 +165,12 @@ public struct APIKeyPayload: Codable, Hashable, Sendable {
     public var providerID: UUID
     public var reference: String
     public var apiKey: String
+    public var providerUpdatedAt: Date?
 
-    public init(providerID: UUID, reference: String, apiKey: String) {
+    public init(providerID: UUID, reference: String, apiKey: String, providerUpdatedAt: Date? = nil) {
         self.providerID = providerID
         self.reference = reference
         self.apiKey = apiKey
+        self.providerUpdatedAt = providerUpdatedAt
     }
 }

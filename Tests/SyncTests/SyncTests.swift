@@ -88,6 +88,22 @@ final class SyncCodecTests: XCTestCase {
         XCTAssertFalse(text.contains("sk-"))
     }
 
+    func testBackgroundConfigurationRejectsSecretsEvenWithWrongKind() {
+        let id = UUID()
+        let keys = [APIKeyPayload(providerID: id, reference: "fixture", apiKey: "fixture-key")]
+        let envelope = SyncEnvelope(
+            kind: .configuration,
+            deviceID: "test",
+            metadata: SyncMetadata(dataVersion: 1, origin: .phone, isFullSnapshot: true, excludesSecrets: true),
+            payload: SyncPayload(apiKeys: keys)
+        )
+        XCTAssertThrowsError(try SyncCodec.applicationContext(for: envelope)) {
+            guard case SyncCodecError.secretInBackgroundPayload = $0 else {
+                return XCTFail("A credential must never enter an application context")
+            }
+        }
+    }
+
     func testAckRoundTrip() throws {
         let ack = SyncAck(acknowledgedID: UUID(), dataVersion: 5)
         let payload = SyncPayload(ack: ack)
