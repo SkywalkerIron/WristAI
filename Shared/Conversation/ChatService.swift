@@ -10,6 +10,13 @@ public enum ChatEvent: Sendable {
     case failed(ChatMessage, APIError)
 }
 
+public struct ChatTurn: Sendable {
+    public let events: AsyncThrowingStream<ChatEvent, Error>
+    fileprivate let producer: Task<Void, Never>
+
+    public func stop() { producer.cancel() }
+}
+
 /// Fixed strings the conversation layer writes into `ChatMessage.content`.
 /// `ContextBuilder` recognises them so synthetic rows never become context.
 public enum ChatPlaceholder {
@@ -47,8 +54,7 @@ public struct TurnRequest: Sendable {
 /// Orchestrates one conversation turn: resolve the provider, read the key,
 /// persist the user message, stream the reply and write the final state.
 ///
-/// Used unchanged by the iPhone and the Watch; only the injected
-/// `AIChatProviding` differs (direct client or the iPhone relay).
+/// Both devices use this service with their local stores and API client.
 public final class ChatService: Sendable {
     private let chatStore: any ChatStore
     private let configurationStore: any ConfigurationStore
@@ -73,37 +79,44 @@ public final class ChatService: Sendable {
     }
 
     public func turn(_ request: TurnRequest) -> AsyncThrowingStream<ChatEvent, Error> {
-        AsyncThrowingStream { continuation in
-            let task = Task(priority: .userInitiated) { [self] in
-                let sessionID = request.session.id
-                // Two concurrent turns for one session would interleave their
-                // placeholder rows and persist half-written snapshots of each
-                // other's message. The second caller is rejected instead.
-                guard await gate.begin(sessionID) else {
-                    continuation.finish(throwing: APIError.http(
-                        status: 409,
-                        message: "该对话正在生成回复，请先停止"
-                    ))
-                    return
-                }
-                await recoverInterruptedMessagesIfNeeded()
-                do {
-                    try await run(request, continuation: continuation)
-                    continuation.finish()
-                } catch let error as APIError {
-                    logger.error("turn failed: \(error.errorDescription)")
-                    continuation.finish(throwing: error)
-                } catch is CancellationError {
-                    continuation.finish(throwing: APIError.cancelled)
-                } catch {
-                    let mapped = APIError.from(error)
-                    logger.error("turn failed: \(mapped.errorDescription)")
-                    continuation.finish(throwing: mapped)
-                }
-                await gate.end(sessionID)
+        beginTurn(request).events
+    }
+
+    public func beginTurn(_ request: TurnRequest) -> ChatTurn {
+        let (stream, continuation) = AsyncThrowingStream<ChatEvent, Error>.makeStream()
+        let task = Task(priority: .userInitiated) { [self] in
+            let sessionID = request.session.id
+            // Two concurrent turns for one session would interleave their
+            // placeholder rows and persist half-written snapshots of each
+            // other's message. The second caller is rejected instead.
+            guard await gate.begin(sessionID) else {
+                continuation.finish(throwing: APIError.http(
+                    status: 409,
+                    message: "该对话正在生成回复，请先停止"
+                ))
+                return
             }
-            continuation.onTermination = { _ in task.cancel() }
+            await recoverInterruptedMessagesIfNeeded()
+            let failure: Error?
+            do {
+                try Task.checkCancellation()
+                try await run(request, continuation: continuation)
+                failure = nil
+            } catch let error as APIError {
+                logger.error("turn failed: \(error.errorDescription)")
+                failure = error
+            } catch is CancellationError {
+                failure = APIError.cancelled
+            } catch {
+                let mapped = APIError.from(error)
+                logger.error("turn failed: \(mapped.errorDescription)")
+                failure = mapped
+            }
+            await gate.end(sessionID)
+            continuation.finish(throwing: failure)
         }
+        continuation.onTermination = { _ in task.cancel() }
+        return ChatTurn(events: stream, producer: task)
     }
 
     private func run(
@@ -273,6 +286,7 @@ public final class ChatService: Sendable {
                     }
                 }
             }
+            try Task.checkCancellation()
         } catch {
             let mapped = APIError.from(error)
             if mapped == .cancelled {

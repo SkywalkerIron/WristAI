@@ -26,8 +26,7 @@ public actor SpeechQueue {
     private var isStarting = false
     private let synthesizer: any SpeechSynthesizing
 
-    /// Called on every queue state change. `nil` means nothing is playing.
-    public var onStateChange: (@Sendable (String?) -> Void)?
+    private var listeners: [UUID: AsyncStream<Bool>.Continuation] = [:]
 
     public init(synthesizer: any SpeechSynthesizing) {
         self.synthesizer = synthesizer
@@ -42,11 +41,34 @@ public actor SpeechQueue {
         return queue.first?.id
     }
 
+    public func playbackStates() -> AsyncStream<Bool> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        listeners[id] = continuation
+        continuation.yield(!queue.isEmpty)
+        continuation.onTermination = { [weak self] _ in
+            Task { await self?.removeListener(id) }
+        }
+        return stream
+    }
+
+    private func removeListener(_ id: UUID) {
+        listeners.removeValue(forKey: id)
+    }
+
+    private func publishPlaybackState() {
+        for listener in listeners.values {
+            listener.yield(!queue.isEmpty)
+        }
+    }
+
     /// Appends a chunk. Returns the identifier assigned to it.
     @discardableResult
     public func enqueue(_ request: SpeechRequest) -> String {
         counter += 1
+        var request = request
         let id = "\(counter)-\(request.identifier)"
+        request.identifier = id
         queue.append(QueuedItem(id: id, request: request, order: counter))
         startIfNeeded()
         return id
@@ -60,11 +82,7 @@ public actor SpeechQueue {
         queue.removeAll()
         isStarting = false
         synthesizer.stop()
-        counter += 1
-        let id = "\(counter)-\(request.identifier)"
-        queue.append(QueuedItem(id: id, request: request, order: counter))
-        startIfNeeded()
-        return id
+        return enqueue(request)
     }
 
     /// Cancels everything, both queued and playing.
@@ -72,7 +90,7 @@ public actor SpeechQueue {
         queue.removeAll()
         isStarting = false
         synthesizer.stop()
-        onStateChange?(nil)
+        publishPlaybackState()
     }
 
     /// Marks one item finished and advances the queue.
@@ -89,7 +107,7 @@ public actor SpeechQueue {
             isStarting = false
             // A late `didCancel` for an item that was already replaced must not
             // re-announce "idle" over the new utterance.
-            if removed { onStateChange?(nil) }
+            if removed { publishPlaybackState() }
             return
         }
         startIfNeeded()
@@ -109,7 +127,7 @@ public actor SpeechQueue {
               !synthesizer.isPaused,
               let next = queue.first else { return }
         isStarting = true
-        onStateChange?(next.id)
+        publishPlaybackState()
         synthesizer.speak(next.request)
     }
 }

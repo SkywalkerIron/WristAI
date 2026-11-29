@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import Network
 
 /// Watch app root. Owns a lightweight dependency container — the watch keeps
 /// its own SwiftData store, Keychain and direct API client.
@@ -28,6 +29,9 @@ struct WristAIWatchApp: App {
 @MainActor
 public final class WatchContainer: ObservableObject {
     public static let shared = WatchContainer()
+
+    @Published public private(set) var hasNetwork = true
+    private let pathMonitor = NWPathMonitor()
 
     public let persistenceWarning: String?
     public let secrets: any SecretStore
@@ -70,6 +74,11 @@ public final class WatchContainer: ObservableObject {
             client: client
         )
         self.speechCoordinator = SpeechCoordinator(synthesizer: AVSpeechSynthesizerAdapter())
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            Task { @MainActor in self?.hasNetwork = connected }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "com.skywalkeriron.wristai.path-monitor"))
         syncCoordinator.activate()
     }
 

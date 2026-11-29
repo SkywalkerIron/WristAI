@@ -1,0 +1,233 @@
+import SwiftUI
+
+struct WatchSettingsView: View {
+    @EnvironmentObject private var preferences: PreferencesStore
+    @EnvironmentObject private var sync: SyncCoordinator
+
+    var body: some View {
+        List {
+            NavigationLink {
+                WatchServiceListView()
+            } label: {
+                Label("API 服务", systemImage: "server.rack")
+            }
+
+            Section("听写") {
+                Toggle("听写完成后发送", isOn: binding(\.sendOnDictationComplete))
+                Toggle("发送前确认", isOn: binding(\.confirmBeforeSend))
+            }
+
+            Section("朗读") {
+                Toggle("自动朗读", isOn: binding(\.voiceSettings.autoSpeak))
+                Picker("语言", selection: binding(\.voiceSettings.language)) {
+                    Text("简体中文").tag("zh-CN")
+                    Text("English").tag("en-US")
+                }
+            }
+
+            Section("同步") {
+                Button("请求同步") { sync.requestResync(force: true) }
+                if let date = sync.lastSyncAt {
+                    Text(date, style: .relative)
+                        .font(.caption)
+                }
+            }
+        }
+        .navigationTitle("设置")
+    }
+
+    private func binding<Value>(_ path: WritableKeyPath<UserPreferences, Value>) -> Binding<Value> {
+        Binding(
+            get: { preferences.preferences[keyPath: path] },
+            set: { value in preferences.update { $0[keyPath: path] = value } }
+        )
+    }
+}
+
+struct WatchServiceListView: View {
+    @EnvironmentObject private var container: WatchContainer
+    @State private var providers: [APIProvider] = []
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let error {
+                Text(error).foregroundStyle(.orange)
+                Button("重试") { Task { await reload() } }
+            }
+            if providers.isEmpty {
+                Text("输入服务商提供的 HTTPS 地址、API Key 和模型 ID。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            NavigationLink {
+                WatchServiceEditor(onSaved: refresh)
+            } label: {
+                Label("添加服务", systemImage: "plus.circle")
+            }
+            ForEach(providers) { provider in
+                NavigationLink {
+                    WatchServiceEditor(provider: provider, onSaved: refresh)
+                } label: {
+                    VStack(alignment: .leading) {
+                        Text(provider.name)
+                        if let host = provider.baseURL.host {
+                            Text(host).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("API 服务")
+        .task { await reload() }
+    }
+
+    private func refresh() {
+        Task { await reload() }
+    }
+
+    private func reload() async {
+        do {
+            providers = try await container.configurationStore.fetchProviders()
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+struct WatchServiceEditor: View {
+    @EnvironmentObject private var container: WatchContainer
+    @Environment(\.dismiss) private var dismiss
+    @State private var id: UUID
+    @State private var name: String
+    @State private var baseURL: String
+    @State private var modelID: String
+    @State private var streaming: Bool
+    @State private var apiKey = ""
+    @State private var busy = false
+    @State private var status: String?
+    @State private var isError = false
+    @State private var showingDelete = false
+    let provider: APIProvider?
+    let onSaved: () -> Void
+
+    init(provider: APIProvider? = nil, onSaved: @escaping () -> Void) {
+        self.provider = provider
+        self.onSaved = onSaved
+        _id = State(initialValue: provider?.id ?? UUID())
+        _name = State(initialValue: provider?.name ?? "")
+        _baseURL = State(initialValue: provider?.baseURL.absoluteString ?? "")
+        _modelID = State(initialValue: provider?.defaultModelID ?? "")
+        _streaming = State(initialValue: provider?.supportsStreaming ?? true)
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("名称", text: $name)
+                TextField("HTTPS 地址", text: $baseURL)
+                SecureField(provider == nil ? "API Key" : "API Key（留空保留）", text: $apiKey)
+                TextField("模型 ID", text: $modelID)
+                Toggle("流式回复", isOn: $streaming)
+            }
+            .disabled(busy)
+
+            if let status {
+                Label(status, systemImage: isError ? "exclamationmark.triangle" : "info.circle")
+                    .font(.footnote)
+                    .foregroundStyle(isError ? Color.orange : Color.secondary)
+            }
+
+            if busy { ProgressView() }
+            Button("测试连接") { run(test: true) }
+                .disabled(busy)
+            Button("保存并选用") { run(test: false) }
+                .disabled(busy)
+            if provider != nil {
+                Button("删除服务", role: .destructive) { showingDelete = true }
+                    .disabled(busy)
+            }
+        }
+        .navigationTitle(provider == nil ? "添加服务" : "编辑服务")
+        .alert("删除此服务？", isPresented: $showingDelete) {
+            Button("删除", role: .destructive) { delete() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("此手表上的服务、模型和 API Key 都会被移除。")
+        }
+    }
+
+    private func run(test: Bool) {
+        guard !busy else { return }
+        busy = true
+        status = nil
+        Task {
+            defer { busy = false }
+            do {
+                let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let modelName = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+                let url = try BaseURLNormalizer.validate(baseURL).get()
+                guard !title.isEmpty, test || !modelName.isEmpty else {
+                    status = "请填写服务名称和模型 ID。"
+                    isError = true
+                    return
+                }
+
+                let store = container.configurationStore
+                let services = ServiceConfiguration(store: store, secrets: container.secrets)
+                var draft = provider ?? APIProvider(id: id, name: title, baseURL: url)
+                draft.name = title
+                draft.baseURL = url
+                draft.supportsStreaming = streaming
+                if draft.apiKeyReference.isEmpty {
+                    draft.apiKeyReference = SecretStoreKeys.apiKeyReference(for: id)
+                }
+                draft.updatedAt = Date()
+
+                if test {
+                    let key = try services.credential(for: draft, entered: apiKey, previousURL: provider?.baseURL)
+                    let result = try await container.client.test(provider: draft, apiKey: key)
+                    status = result.message ?? "服务已响应，返回 \(result.modelCount) 个模型。"
+                    isError = false
+                } else {
+                    draft.defaultModelID = modelName
+                    let identifier = ModelIdentifier(providerID: id, modelID: modelName)
+                    var model = try await store.fetchModels().first(where: { $0.id == identifier })
+                        ?? AIModel(id: identifier, isManual: true)
+                    model.isHidden = false
+                    try await services.save(
+                        draft, enteredKey: apiKey, previousURL: provider?.baseURL, models: [model]
+                    )
+                    apiKey = ""
+                    container.preferencesStore.update { $0.defaultModelID = identifier }
+                    onSaved()
+                    dismiss()
+                }
+            } catch {
+                status = error.localizedDescription
+                isError = true
+            }
+        }
+    }
+
+    private func delete() {
+        guard let provider else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try container.secrets.remove(provider.apiKeyReference)
+                try await container.configurationStore.deleteProvider(id: provider.id)
+                if container.preferencesStore.preferences.defaultModelID?.providerID == provider.id {
+                    container.preferencesStore.update { $0.defaultModelID = nil }
+                }
+                onSaved()
+                dismiss()
+            } catch {
+                status = error.localizedDescription
+                isError = true
+            }
+        }
+    }
+}
