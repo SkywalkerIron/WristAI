@@ -5,7 +5,8 @@ import Foundation
 /// Only one utterance plays at a time; new items are queued. Speech is
 /// interruptible — the UI calls `stop()` when the user taps 停止播报 or
 /// interrupts playback to ask a new question.
-public actor SpeechQueue {
+@MainActor
+public final class SpeechQueue: SpeechSynthesizerDelegate {
     public struct QueuedItem: Identifiable, Hashable, Sendable {
         public let id: String
         public let request: SpeechRequest
@@ -29,6 +30,7 @@ public actor SpeechQueue {
 
     public init(synthesizer: any SpeechSynthesizing) {
         self.synthesizer = synthesizer
+        synthesizer.delegate = self
     }
 
     public var count: Int { queue.count }
@@ -39,13 +41,9 @@ public actor SpeechQueue {
         listeners[id] = continuation
         continuation.yield(!queue.isEmpty)
         continuation.onTermination = { [weak self] _ in
-            Task { await self?.removeListener(id) }
+            Task { @MainActor in self?.listeners.removeValue(forKey: id) }
         }
         return stream
-    }
-
-    private func removeListener(_ id: UUID) {
-        listeners.removeValue(forKey: id)
     }
 
     private func publishPlaybackState() {
@@ -66,9 +64,7 @@ public actor SpeechQueue {
         return id
     }
 
-    /// Replaces everything with a single utterance, atomically. Doing
-    /// `clear()` + `enqueue()` from outside the actor leaves a window in which
-    /// a delegate callback can start a stale chunk.
+    /// Replaces everything with a single utterance on the playback executor.
     @discardableResult
     public func replace(with request: SpeechRequest) -> String {
         queue.removeAll()
@@ -97,11 +93,6 @@ public actor SpeechQueue {
         }
     }
 
-    public func started(identifier: String) {
-        guard activeIdentifier == identifier else { return }
-        publishPlaybackState()
-    }
-
     private func startIfNeeded() {
         guard activeIdentifier == nil, let next = queue.first else { return }
         activeIdentifier = next.id
@@ -109,24 +100,14 @@ public actor SpeechQueue {
         synthesizer.speak(next.request)
     }
 
-}
-
-/// Bridges the synthesizer's delegate callbacks into the `SpeechQueue` actor.
-public final class SpeechQueueDriver: SpeechSynthesizerDelegate, @unchecked Sendable {
-    private let queue: SpeechQueue
-
-    public init(queue: SpeechQueue, synthesizer: any SpeechSynthesizing) {
-        self.queue = queue
-        synthesizer.delegate = self
-    }
-
     public func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didStart identifier: String) {
-        Task { await queue.started(identifier: identifier) }
+        guard activeIdentifier == identifier else { return }
+        publishPlaybackState()
     }
     public func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didFinish identifier: String) {
-        Task { await queue.complete(identifier: identifier) }
+        complete(identifier: identifier)
     }
     public func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didCancel identifier: String) {
-        Task { await queue.complete(identifier: identifier) }
+        complete(identifier: identifier)
     }
 }

@@ -57,6 +57,28 @@ final class ServiceConfigurationTests: XCTestCase {
         XCTAssertNil(try secrets.get(provider.apiKeyReference))
     }
 
+    @MainActor
+    func testEditingAServiceBeforeItsKeyArrivesPreservesTheExpectedKey() async throws {
+        let store = InMemoryConfigurationStore()
+        let secrets = InMemorySecretStore()
+        let services = ServiceConfiguration(store: store, secrets: secrets)
+        let url = try XCTUnwrap(URL(string: "https://example.com"))
+        let id = UUID()
+        let provider = APIProvider(
+            id: id, name: "Synced provider", baseURL: url,
+            apiKeyReference: SecretStoreKeys.apiKeyReference(for: id), hasAPIKey: true
+        )
+
+        try await services.save(provider, enteredKey: "", previousURL: url)
+        let edited = try await store.fetchProviders()
+        XCTAssertEqual(edited.first?.hasAPIKey, true)
+        XCTAssertNil(try secrets.get(provider.apiKeyReference))
+
+        try await services.save(provider, enteredKey: "", previousURL: url, clearSavedKey: true)
+        let cleared = try await store.fetchProviders()
+        XCTAssertEqual(cleared.first?.hasAPIKey, false)
+    }
+
     func testKeychainEntitlementFailureIncludesRepairPath() {
         let error = KeychainError.unhandled(-34018)
         XCTAssertTrue(error.localizedDescription.contains("-34018"))

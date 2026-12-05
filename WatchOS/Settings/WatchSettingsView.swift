@@ -31,7 +31,9 @@ struct WatchSettingsView: View {
             }
 
             Section("朗读") {
+                Toggle("朗读回复", isOn: binding(\.voiceEnabled))
                 Toggle("自动朗读", isOn: binding(\.voiceSettings.autoSpeak))
+                    .disabled(!preferences.preferences.voiceEnabled)
                 Picker("语言", selection: binding(\.voiceSettings.language)) {
                     Text("简体中文").tag("zh-CN")
                     Text("English").tag("en-US")

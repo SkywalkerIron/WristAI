@@ -112,7 +112,8 @@ public protocol AIChatProviding: Sendable {
 
 // MARK: - Speech synthesis
 
-public protocol SpeechSynthesizing: AnyObject, Sendable {
+@MainActor
+public protocol SpeechSynthesizing: AnyObject {
     var delegate: SpeechSynthesizerDelegate? { get set }
     var isSpeaking: Bool { get }
     var isPaused: Bool { get }
@@ -166,6 +167,7 @@ public struct SpeechVoice: Identifiable, Hashable, Sendable {
     }
 }
 
+@MainActor
 public protocol SpeechSynthesizerDelegate: AnyObject {
     func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didStart identifier: String)
     func speechSynthesizer(_ synthesizer: SpeechSynthesizing, didFinish identifier: String)

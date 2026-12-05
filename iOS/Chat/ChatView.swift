@@ -41,7 +41,7 @@ public struct ChatView: View {
             await viewModel.configure(with: container, session: session)
         }
         .task {
-            for await playing in await container.speechCoordinator.queue.playbackStates() {
+            for await playing in container.speechCoordinator.queue.playbackStates() {
                 isPlaying = playing
                 if !playing { speechPaused = false }
             }
@@ -478,7 +478,7 @@ public final class ChatViewModel: ObservableObject {
                 container.syncCoordinator.pushChatChanges(sessionID: session.id, since: startedAt)
             }
             do {
-                await container.speechCoordinator.queue.clear()
+                container.speechCoordinator.queue.clear()
                 guard !isStopping else {
                     restoreDraft()
                     return
@@ -507,12 +507,12 @@ public final class ChatViewModel: ObservableObject {
                     if case .contentDelta(let delta) = event {
                         reply += delta
                         if automaticSpeech, let chunk = chunker.feed(fullText: reply) {
-                            await container.speechCoordinator.enqueue(chunk, settings: voice)
+                            container.speechCoordinator.enqueue(chunk, settings: voice)
                         }
                     }
                     if case .completed(let message) = event, automaticSpeech,
                        let chunk = chunker.feed(fullText: message.content, isFinal: true) {
-                        await container.speechCoordinator.enqueue(chunk, settings: voice)
+                        container.speechCoordinator.enqueue(chunk, settings: voice)
                     }
                 }
             } catch {

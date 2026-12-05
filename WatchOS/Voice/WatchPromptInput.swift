@@ -3,14 +3,7 @@ import WatchKit
 
 @MainActor
 enum WatchPromptInput {
-    /// The system chooses which input modes are available for the device and locale.
-    static func present(onResult: @escaping (String?) -> Void) -> Bool {
-        guard let controller = WKApplication.shared().visibleInterfaceController else { return false }
-        controller.presentTextInputController(withSuggestions: nil, allowedInputMode: .plain) { values in
-            onResult(values?.compactMap { $0 as? String }.first)
-        }
-        return true
-    }
+    static let dictationHint = "在系统输入界面右下角选择「听写」。"
 
     static func play(_ type: WKHapticType, preferences: UserPreferences) {
         guard preferences.hapticsEnabled else { return }
@@ -35,7 +28,7 @@ struct WatchDictationLink<Label: View>: View {
             }
         }
         .id(attempt)
-        .accessibilityHint("打开系统输入并选择麦克风")
+        .accessibilityHint(Text(WatchPromptInput.dictationHint))
     }
 }
 

@@ -399,11 +399,12 @@ public struct SyncPayload: Codable, Hashable, Sendable {
 
 ### SpeechCoordinator
 ```swift
-public final class SpeechCoordinator: Sendable {
+@MainActor
+public final class SpeechCoordinator {
     public let queue: SpeechQueue
     public func speak(_ text: String, settings: VoiceSettings)
     public func streamChunker(settings: VoiceSettings) -> SpeechChunker
-    public func enqueue(_ chunk: String, settings: VoiceSettings) async
+    public func enqueue(_ chunk: String, settings: VoiceSettings)
     public func stop()
     public func pause()
     public func resume()
@@ -412,7 +413,8 @@ public final class SpeechCoordinator: Sendable {
 
 ### SpeechQueue
 ```swift
-public actor SpeechQueue {
+@MainActor
+public final class SpeechQueue: SpeechSynthesizerDelegate {
     public var count: Int
     public func playbackStates() -> AsyncStream<Bool>
     public func enqueue(_ request: SpeechRequest) -> String

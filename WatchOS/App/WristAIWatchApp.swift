@@ -15,7 +15,7 @@ struct WristAIWatchApp: App {
                 .environmentObject(container)
                 .environmentObject(container.preferencesStore)
                 .environmentObject(container.syncCoordinator)
-                .onChange(of: scenePhase) { _, phase in
+                .onChange(of: scenePhase, initial: true) { _, phase in
                     // Coming back to the foreground is the only reliable moment
                     // to ask the phone for changes missed while suspended.
                     if phase == .active {
@@ -75,7 +75,7 @@ public final class WatchContainer: ObservableObject {
             client: client
         )
         self.speechCoordinator = SpeechCoordinator(synthesizer: AVSpeechSynthesizerAdapter())
-        pathMonitor.pathUpdateHandler = { [weak self] path in
+        pathMonitor.pathUpdateHandler = { @Sendable [weak self] path in
             let connected = path.status == .satisfied
             Task { @MainActor in self?.hasNetwork = connected }
         }

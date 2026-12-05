@@ -84,7 +84,7 @@ struct WatchChatView: View {
             if let initialPrompt { viewModel.send(initialPrompt) }
         }
         .task {
-            for await playing in await container.speechCoordinator.queue.playbackStates() {
+            for await playing in container.speechCoordinator.queue.playbackStates() {
                 isPlaying = playing
                 if !playing { speechPaused = false }
             }
@@ -300,7 +300,7 @@ final class WatchChatViewModel: ObservableObject {
                 container.syncCoordinator.pushChatChanges(sessionID: session.id, since: startedAt)
             }
             do {
-                await container.speechCoordinator.queue.clear()
+                container.speechCoordinator.queue.clear()
                 let assistants = try await container.configurationStore.fetchAssistants()
                 let assistant = assistants.first { $0.id == (session.assistantID ?? settings.defaultAssistantID) }
                     ?? assistants.first(where: \.isDefault) ?? .builtInDefault
@@ -335,19 +335,20 @@ final class WatchChatViewModel: ObservableObject {
                         reply += delta
                         if let index = streamingIndex { messages[index].content += delta }
                         if automaticSpeech, let chunk = chunker.feed(fullText: reply) {
-                            await container.speechCoordinator.enqueue(chunk, settings: settings.voiceSettings)
+                            container.speechCoordinator.enqueue(chunk, settings: settings.voiceSettings)
                         }
                     case .completed(let message):
                         replace(message)
                         if !isStopping {
                             if automaticSpeech, let chunk = chunker.feed(fullText: message.content, isFinal: true) {
-                                await container.speechCoordinator.enqueue(chunk, settings: settings.voiceSettings)
+                                container.speechCoordinator.enqueue(chunk, settings: settings.voiceSettings)
                             }
                             WatchPromptInput.play(.success, preferences: settings)
                         }
                     case .failed(let message, let failure):
                         replace(message)
                         error = failure.errorDescription
+                        if failure == .missingAPIKey { container.syncCoordinator.requestResync() }
                         stopSpeaking()
                         WatchPromptInput.play(.failure, preferences: settings)
                     }
@@ -359,6 +360,7 @@ final class WatchChatViewModel: ObservableObject {
             } catch {
                 if !isStopping && APIError.from(error) != .cancelled {
                     self.error = error.localizedDescription
+                    if (error as? APIError) == .missingAPIKey { container.syncCoordinator.requestResync() }
                     WatchPromptInput.play(.failure, preferences: settings)
                 }
             }

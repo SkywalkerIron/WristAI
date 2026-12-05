@@ -12,8 +12,7 @@ struct WatchHomeView: View {
     @State private var activeSession: ChatSession?
     @State private var draft: String?
     @State private var initialPrompt: String?
-    @State private var awaitingInput = false
-    @State private var quickDictation = DictationRouter()
+    @State private var shortcutDictation: DictationRouter.Destination?
     @State private var creatingSession = false
     @State private var loading = true
     @State private var configurationError: String?
@@ -44,6 +43,8 @@ struct WatchHomeView: View {
                                 .foregroundStyle(.secondary)
                             Button("手动配置") { sheet = .services }
                                 .buttonStyle(.borderedProminent)
+                            Button("从 iPhone 同步") { sync.requestResync(force: true) }
+                                .font(.footnote)
                         }
                     }
 
@@ -88,6 +89,20 @@ struct WatchHomeView: View {
                     WatchPromptEditor(
                         title: "文字输入", requiresConfirmation: preferences.preferences.confirmBeforeSend
                     ) { draft = $0 }
+                case .dictation:
+                    VStack(spacing: AppSpacing.s) {
+                        WatchDictationLink(prompt: "说出你的问题") { result in
+                            shortcutDictation = result
+                            sheet = nil
+                        } label: {
+                            Label("打开听写", systemImage: "mic.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Text(WatchPromptInput.dictationHint)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding()
                 case .confirmation(let text):
                     WatchPromptEditor(title: "确认听写", draft: text) { draft = $0 }
                 }
@@ -153,6 +168,9 @@ struct WatchHomeView: View {
                     .buttonStyle(.borderedProminent)
                 voiceInput(primary: false)
             }
+            Text(WatchPromptInput.dictationHint)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
 
             Button {
                 preferences.update { $0.defaultInputMode = $0.defaultInputMode == .voice ? .keyboard : .voice }
@@ -162,7 +180,7 @@ struct WatchHomeView: View {
                     .font(.caption2)
             }
             .buttonStyle(.plain)
-            .disabled(creatingSession || awaitingInput)
+            .disabled(creatingSession)
 
             HStack {
                 Button {
@@ -170,7 +188,7 @@ struct WatchHomeView: View {
                 } label: {
                     Label("新建", systemImage: "plus")
                 }
-                .disabled(creatingSession || awaitingInput)
+                .disabled(creatingSession)
                 Spacer(minLength: 2)
                 Label(
                     container.hasNetwork ? "手表直连" : "网络离线",
@@ -186,7 +204,7 @@ struct WatchHomeView: View {
         WatchDictationLink(prompt: "说出你的问题", onResult: acceptDictation) {
             inputLabel("语音输入", image: "mic.fill", primary: primary)
         }
-        .disabled(creatingSession || awaitingInput)
+        .disabled(creatingSession)
     }
 
     private func textInput(primary: Bool) -> some View {
@@ -195,7 +213,7 @@ struct WatchHomeView: View {
         } label: {
             inputLabel("文字输入", image: "keyboard", primary: primary)
         }
-        .disabled(creatingSession || awaitingInput)
+        .disabled(creatingSession)
     }
 
     @ViewBuilder
@@ -231,19 +249,6 @@ struct WatchHomeView: View {
         loading = false
     }
 
-    private func beginDictation() {
-        guard !awaitingInput, !creatingSession else { return }
-        let attempt = quickDictation.attemptID
-        let started = WatchPromptInput.present { result in
-            awaitingInput = false
-            if let destination = quickDictation.finish(result, attempt: attempt, preferences: preferences.preferences) {
-                acceptDictation(destination)
-            }
-        }
-        awaitingInput = started
-        if !started { sheet = .text }
-    }
-
     private func acceptDictation(_ destination: DictationRouter.Destination) {
         WatchPromptInput.play(.success, preferences: preferences.preferences)
         switch destination {
@@ -254,6 +259,11 @@ struct WatchHomeView: View {
 
     private func finishSheet() {
         refreshID = UUID()
+        if let result = shortcutDictation {
+            shortcutDictation = nil
+            acceptDictation(result)
+            return
+        }
         guard let text = draft else { return }
         draft = nil
         createSession(prompt: text)
@@ -290,11 +300,11 @@ struct WatchHomeView: View {
             sheet = .services
             return
         }
-        if action == .newChat { createSession() } else { beginDictation() }
+        if action == .newChat { createSession() } else { sheet = .dictation }
     }
 
     private enum HomeSheet: Identifiable {
-        case models, history, services, settings, text, confirmation(String)
+        case models, history, services, settings, text, dictation, confirmation(String)
 
         var id: String {
             switch self {
@@ -303,6 +313,7 @@ struct WatchHomeView: View {
             case .services: return "services"
             case .settings: return "settings"
             case .text: return "text"
+            case .dictation: return "dictation"
             case .confirmation: return "confirmation"
             }
         }

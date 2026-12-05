@@ -32,7 +32,10 @@ public struct ServiceConfiguration {
         _ = try BaseURLNormalizer.validate(provider.baseURL.absoluteString).get()
         let key = try credential(for: provider, entered: enteredKey, previousURL: previousURL, clearSavedKey: clearSavedKey)
         var provider = provider
-        provider.hasAPIKey = !key.isEmpty
+        // A synced provider can advertise a key before this device receives it.
+        let sameOrigin = previousURL.map { Self.sameOrigin($0, provider.baseURL) } ?? true
+        let expectingSyncedKey = provider.hasAPIKey == true && sameOrigin && !clearSavedKey
+        provider.hasAPIKey = !key.isEmpty || expectingSyncedKey
         let oldKey = try secrets.get(provider.apiKeyReference)
         let newKey = key.isEmpty ? nil : key
         let changedKey = oldKey != newKey

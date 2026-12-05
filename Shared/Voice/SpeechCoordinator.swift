@@ -2,28 +2,21 @@ import Foundation
 
 /// Coordinates high-level speech features (auto speak, chunked streaming TTS,
 /// playback controls) without any UI dependency.
-public final class SpeechCoordinator: Sendable {
+@MainActor
+public final class SpeechCoordinator {
     private let synthesizer: any SpeechSynthesizing
-    private let driver: SpeechQueueDriver
     public let queue: SpeechQueue
 
     public init(synthesizer: any SpeechSynthesizing) {
         self.synthesizer = synthesizer
-        let queue = SpeechQueue(synthesizer: synthesizer)
-        self.queue = queue
-        self.driver = SpeechQueueDriver(queue: queue, synthesizer: synthesizer)
+        self.queue = SpeechQueue(synthesizer: synthesizer)
     }
 
     /// Speaks a complete message immediately (manual play button).
     public func speak(_ text: String, settings: VoiceSettings) {
         let cleaned = SpeechCleaner.clean(text)
         guard !cleaned.isEmpty else { return }
-        let request = makeRequest(cleaned, settings: settings)
-        Task {
-            // One actor call: clear-then-enqueue from the outside could let a
-            // late `didCancel` from the previous utterance slip in between.
-            _ = await queue.replace(with: request)
-        }
+        queue.replace(with: makeRequest(cleaned, settings: settings))
     }
 
     /// Streams growing text into the queue, speaking chunks as they arrive.
@@ -31,14 +24,14 @@ public final class SpeechCoordinator: Sendable {
         SpeechChunker(language: settings.language, mode: settings.chunking)
     }
 
-    public func enqueue(_ chunk: String, settings: VoiceSettings) async {
+    public func enqueue(_ chunk: String, settings: VoiceSettings) {
         let cleaned = SpeechCleaner.clean(chunk)
         guard !cleaned.isEmpty else { return }
-        await queue.enqueue(makeRequest(cleaned, settings: settings))
+        queue.enqueue(makeRequest(cleaned, settings: settings))
     }
 
     public func stop() {
-        Task { await queue.clear() }
+        queue.clear()
     }
 
     public func availableVoices() -> [SpeechVoice] { synthesizer.refreshAvailableVoices() }

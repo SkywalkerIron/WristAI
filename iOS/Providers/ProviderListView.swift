@@ -562,6 +562,7 @@ public final class ProviderEditViewModel: ObservableObject {
             if let model {
                 container.preferencesStore.update { $0.defaultModelID = model.id }
             }
+            container.syncCoordinator.pushConfiguration()
             return true
         } catch {
             self.error = error.localizedDescription

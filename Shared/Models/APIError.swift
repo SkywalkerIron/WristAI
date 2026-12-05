@@ -35,7 +35,11 @@ public enum APIError: Error, Equatable, Sendable {
         case .insecureEndpoint:
             return "公网地址请使用 https://"
         case .missingAPIKey:
+            #if os(watchOS)
+            return "该服务需要 API Key。请在 iPhone 的「手表」页点「立即同步配置」，也可以在手表上手动填写。"
+            #else
             return "该服务需要 API Key，请在服务设置里填写"
+            #endif
         case .invalidResponse:
             return "服务器返回了无法识别的内容"
         case .http(let status, let message):

@@ -28,8 +28,8 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
     private let persistentStorageAvailable: Bool
     private let logger = AppLogger(category: "Sync")
 
-    /// Last time a full snapshot was generated, to throttle auto-syncs.
-    private var lastSnapshotAt: Date = .distantPast
+    private var configurationPushRequested = false
+    private var lastHistorySyncAt: Date = .distantPast
     /// Last time the counterpart was asked for a full resync.
     private var lastResyncRequestAt: Date = .distantPast
     /// Highest configuration snapshot version whose preferences were adopted.
@@ -87,63 +87,85 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         #endif
     }
 
-    /// Sends the full configuration (no secrets) plus all API keys.
+    /// Sends a configuration snapshot and follows it with live Keychain sync.
     public func pushConfiguration() {
         guard persistentStorageAvailable else {
             lastConfigurationError = "本地持久化存储不可用。重新打开 App 后再同步。"
             return
         }
+        configurationPushRequested = true
         guard !pendingSync else { return }
-        dataVersion += 1
-        let version = dataVersion
         pendingSync = true
-        lastConfigurationError = nil
         Task {
             defer { pendingSync = false }
-            do {
-                let providers = try await configurationStore.fetchProviders().map(Self.sanitized)
-                let models = try await configurationStore.fetchModels()
-                let assistants = try await configurationStore.fetchAssistants()
-                let snapshot = ConfigurationSnapshot(
-                    providers: providers,
-                    models: models,
-                    assistants: assistants,
-                    preferences: preferences.preferences,
-                    voice: preferences.preferences.voiceSettings,
-                    version: version,
-                    preferencesUpdatedAt: preferences.lastModifiedAt
-                )
-                let configuration = makeEnvelope(.configuration, version: version, payload: SyncPayload(configuration: snapshot))
-                guard link.state.isReachable else {
-                    link.send(configuration)
-                    lastConfigurationError = "对端暂时不可达。配置等待投递，API Key 会在可达后重试。"
-                    return
+            // A save or a reconnection can happen while an earlier snapshot is awaiting a reply.
+            while configurationPushRequested {
+                configurationPushRequested = false
+                dataVersion += 1
+                lastConfigurationError = nil
+                do {
+                    try await sendConfiguration(version: dataVersion)
+                } catch {
+                    lastConfigurationError = error.localizedDescription
                 }
-
-                try await requireAcknowledgement(of: configuration)
-                let modelProviderIDs = Set(models.filter { !$0.isHidden }.map(\.providerID))
-                for provider in providers where modelProviderIDs.contains(provider.id) && !provider.isArchived {
-                    guard let current = try await configurationStore.fetchProviders().first(where: { $0.id == provider.id }),
-                          current.updatedAt == provider.updatedAt else {
-                        throw PeerSyncError.rejected("服务在同步期间发生变更，请重新同步。")
-                    }
-                    guard current.hasAPIKey != false,
-                          let key = try secrets.get(provider.apiKeyReference), !key.isEmpty else { continue }
-                    let payload = APIKeyPayload(
-                        providerID: provider.id,
-                        reference: provider.apiKeyReference,
-                        apiKey: key,
-                        providerUpdatedAt: provider.updatedAt
-                    )
-                    try await requireAcknowledgement(of: makeEnvelope(
-                        .apiKeys, version: version, payload: SyncPayload(apiKeys: [payload])
-                    ))
-                }
-                lastConfigurationConfirmedAt = Date()
-            } catch {
-                lastConfigurationError = error.localizedDescription
             }
         }
+    }
+
+    private func sendConfiguration(version: Int) async throws {
+        let providers = try await configurationStore.fetchProviders().map(Self.sanitized)
+        let snapshot = ConfigurationSnapshot(
+            providers: providers,
+            models: try await configurationStore.fetchModels(),
+            assistants: try await configurationStore.fetchAssistants(),
+            preferences: preferences.preferences,
+            voice: preferences.preferences.voiceSettings,
+            version: version,
+            preferencesUpdatedAt: preferences.lastModifiedAt
+        )
+        let configuration = makeEnvelope(.configuration, version: version, payload: SyncPayload(configuration: snapshot))
+        guard link.state.isReachable else {
+            link.send(configuration)
+            lastConfigurationError = "对端暂时不可达。配置等待投递，API Key 会在可达后重试。"
+            return
+        }
+
+        do {
+            try await requireAcknowledgement(of: configuration)
+        } catch {
+            link.send(configuration)
+            throw error
+        }
+
+        var firstKeyError: Error?
+        for provider in providers where !provider.isArchived && provider.hasAPIKey != false {
+            do {
+                guard let current = try await configurationStore.fetchProviders().first(where: { $0.id == provider.id }),
+                      current.updatedAt == provider.updatedAt else {
+                    throw PeerSyncError.rejected("服务在同步期间发生变更，请重新同步。")
+                }
+                guard let key = try secrets.get(provider.apiKeyReference), !key.isEmpty else {
+                    if origin == .phone && current.hasAPIKey == true {
+                        throw PeerSyncError.rejected("iPhone 上缺少「\(provider.name)」的 API Key，请在服务设置中重新保存。")
+                    }
+                    continue
+                }
+                let payload = APIKeyPayload(
+                    providerID: provider.id,
+                    reference: provider.apiKeyReference,
+                    apiKey: key,
+                    providerUpdatedAt: provider.updatedAt
+                )
+                try await requireAcknowledgement(of: makeEnvelope(
+                    .apiKeys, version: version, payload: SyncPayload(apiKeys: [payload])
+                ))
+            } catch {
+                firstKeyError = firstKeyError ?? error
+                if !link.state.isReachable { break }
+            }
+        }
+        if let firstKeyError { throw firstKeyError }
+        lastConfigurationConfirmedAt = Date()
     }
 
     private func makeEnvelope(_ kind: SyncKind, version: Int, payload: SyncPayload) -> SyncEnvelope {
@@ -291,8 +313,7 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
             do {
                 _ = try await link.sendInteractive(envelope)
             } catch {
-                // Not reachable right now: park the request in the application
-                // context so it still arrives once the peer activates.
+                // Queue the request without replacing the latest configuration context.
                 link.send(envelope)
             }
         }
@@ -304,10 +325,10 @@ public final class SyncCoordinator: NSObject, WatchLinkDelegate, ObservableObjec
         // When the counterpart becomes reachable, re-send configuration and
         // API keys (keys only travel the live channel) and catch up on chat.
         guard state.isReachable else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastSnapshotAt) > 5 else { return }
-        lastSnapshotAt = now
         pushConfiguration()
+        let now = Date()
+        guard now.timeIntervalSince(lastHistorySyncAt) > 5 else { return }
+        lastHistorySyncAt = now
         pushChatHistory()
     }
 

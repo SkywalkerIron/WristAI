@@ -137,6 +137,9 @@ public final class ChatService: Sendable {
             logger.error("keychain read failed: \(error)")
             throw APIError.network("无法读取 API Key（\(error.localizedDescription)）")
         }
+        if provider.hasAPIKey == true && apiKey.isEmpty {
+            throw APIError.missingAPIKey
+        }
 
         let parameters = request.model.parameterOverrides.merged(over: provider.defaultParameters)
 

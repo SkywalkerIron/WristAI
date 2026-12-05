@@ -2,21 +2,21 @@ import Foundation
 import XCTest
 
 final class SpeechQueueTests: XCTestCase {
+    @MainActor
     func testSynthesizerCompletionAdvancesToNextChunk() async {
         let synthesizer = RecordingSynthesizer()
         let queue = SpeechQueue(synthesizer: synthesizer)
-        let first = await queue.enqueue(request("First sentence."))
-        let second = await queue.enqueue(request("Second sentence."))
+        let first = queue.enqueue(request("First sentence."))
+        let second = queue.enqueue(request("Second sentence."))
 
         XCTAssertEqual(synthesizer.requests.map(\.identifier), [first])
-        if let utteranceID = synthesizer.requests.first?.identifier {
-            await queue.complete(identifier: utteranceID)
-        }
+        synthesizer.delegate?.speechSynthesizer(synthesizer, didFinish: first)
         XCTAssertEqual(synthesizer.requests.map(\.identifier), [first, second])
-        await queue.complete(identifier: second)
+        synthesizer.delegate?.speechSynthesizer(synthesizer, didCancel: first)
+        XCTAssertEqual(queue.count, 1)
+        synthesizer.delegate?.speechSynthesizer(synthesizer, didFinish: second)
 
-        let remaining = await queue.count
-        XCTAssertEqual(remaining, 0)
+        XCTAssertEqual(queue.count, 0)
     }
 
     private func request(_ text: String) -> SpeechRequest {
@@ -24,16 +24,15 @@ final class SpeechQueueTests: XCTestCase {
     }
 }
 
-private final class RecordingSynthesizer: SpeechSynthesizing, @unchecked Sendable {
+@MainActor
+private final class RecordingSynthesizer: SpeechSynthesizing {
     weak var delegate: SpeechSynthesizerDelegate?
-    private let lock = NSLock()
-    private var spoken: [SpeechRequest] = []
+    private(set) var requests: [SpeechRequest] = []
 
-    var requests: [SpeechRequest] { lock.withLock { spoken } }
     var isSpeaking: Bool { false }
     var isPaused: Bool { false }
 
-    func speak(_ utterance: SpeechRequest) { lock.withLock { spoken.append(utterance) } }
+    func speak(_ utterance: SpeechRequest) { requests.append(utterance) }
     func pause() {}
     func resume() {}
     func stop() {}

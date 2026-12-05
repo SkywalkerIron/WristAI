@@ -59,9 +59,8 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     public func send(_ envelope: SyncEnvelope) {
         guard envelope.kind != .apiKeys, envelope.metadata.excludesSecrets,
               envelope.payload.apiKeys == nil, let session else { return }
-        guard session.activationState == .activated else {
-            // `updateApplicationContext` throws before activation completes;
-            // queue instead of logging an error we are going to retry anyway.
+        guard session.activationState == .activated, session.isCompanionAppInstalled else {
+            // Hold background data until the session can deliver to a companion.
             enqueueOutbox(envelope)
             return
         }
@@ -109,13 +108,14 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SyncEnvelope, Error>) in
                 gate.install(continuation, timeout: timeout)
-                session.sendMessage(dictionary) { reply in
+                // WatchConnectivity calls both handlers off the main actor.
+                session.sendMessage(dictionary) { @Sendable reply in
                     guard let envelope = SyncCodec.envelope(from: reply) else {
                         gate.finish(.failure(APIError.invalidResponse))
                         return
                     }
                     gate.finish(.success(envelope))
-                } errorHandler: { error in
+                } errorHandler: { @Sendable error in
                     gate.finish(.failure(APIError.from(error)))
                 }
             }
@@ -155,8 +155,8 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     }
 
     private func enqueueOutbox(_ envelope: SyncEnvelope) {
-        if envelope.kind == .configuration {
-            outbox.removeAll { $0.kind == .configuration }
+        if envelope.kind == .configuration || envelope.kind == .resyncRequest {
+            outbox.removeAll { $0.kind == envelope.kind }
         }
         outbox.append(envelope)
         if outbox.count > Self.maxOutboxCount {
@@ -166,7 +166,7 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
 
     private func flushOutbox() {
         guard let session,
-              session.activationState == .activated,
+              session.activationState == .activated, session.isCompanionAppInstalled,
               !outbox.isEmpty else { return }
         let pending = outbox
         outbox.removeAll()
@@ -193,20 +193,21 @@ public final class WatchLink: NSObject, ObservableObject, WatchLinking, WCSessio
     #if os(iOS)
     nonisolated public func sessionDidBecomeInactive(_ session: WCSession) {
         Task { @MainActor in
-            state = .inactive
-            delegate?.watchLink(self, didChangeState: .inactive)
+            publishState()
         }
     }
 
     nonisolated public func sessionDidDeactivate(_ session: WCSession) {
-        // `WCSession` is not Sendable, so it must not be captured by the
-        // @MainActor task below ("sending 'session' risks causing data races").
-        // Re-activate here: a deactivated session never comes back on its own,
-        // and without this the watch stops syncing after a pairing change.
-        session.activate()
         Task { @MainActor in
-            state = .inactive
-            delegate?.watchLink(self, didChangeState: .inactive)
+            publishState()
+            activate()
+        }
+    }
+
+    nonisolated public func sessionWatchStateDidChange(_ session: WCSession) {
+        Task { @MainActor in
+            publishState()
+            flushOutbox()
         }
     }
     #endif
@@ -349,6 +350,6 @@ private final class ReplyGate: @unchecked Sendable {
 #if os(iOS)
 extension WCSession {
     /// iOS-only alias; watchOS has `isCompanionAppInstalled` natively.
-    var isCompanionAppInstalled: Bool { isWatchAppInstalled }
+    var isCompanionAppInstalled: Bool { isPaired && isWatchAppInstalled }
 }
 #endif
